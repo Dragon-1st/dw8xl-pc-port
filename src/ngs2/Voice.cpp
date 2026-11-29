@@ -23,6 +23,7 @@ static constexpr std::uint8_t COMMAND_TYPE_FLOAT_ARRAY = 0x11;
 static constexpr float MAX_MATRIX_LEVEL = 4.0f;
 
 void Ngs2Voice::SetEvent(std::uint32_t eventId) {
+    Ngs2Trace(*this, "event", eventId | static_cast<std::uint32_t>(state) << 16);
     switch (eventId) {
         case SCE_NGS2_VOICE_EVENT_PLAY:
             if (state == Ngs2PlayState::Empty || state == Ngs2PlayState::Stopped) {
@@ -82,6 +83,7 @@ void Ngs2Voice::ResetSetup() {
     pitch = 1.0f;
     phase = 0;
     blocks.clear();
+    lastUserData = 0;
     acceptsBlocks = true;
     decodedSamples = 0;
     decodedBytes = 0;
@@ -178,7 +180,10 @@ static void ApplyCommonParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param
             break;
         }
         case SCE_NGS2_VOICE_PARAM_PATCH: Patch(voice, ParamAs<Ngs2VoicePatchParam>(param)); break;
-        case SCE_NGS2_VOICE_PARAM_EVENT: voice.SetEvent(ParamAs<Ngs2VoiceEventParam>(param).event_id); break;
+        case SCE_NGS2_VOICE_PARAM_EVENT:
+            if (Ngs2StreamTraced(voice)) Ngs2StreamTrace(voice, "event %u", ParamAs<Ngs2VoiceEventParam>(param).event_id);
+            voice.SetEvent(ParamAs<Ngs2VoiceEventParam>(param).event_id);
+            break;
         case SCE_NGS2_VOICE_PARAM_CALLBACK: {
             const auto& callback = ParamAs<Ngs2VoiceCallbackParam>(param);
             voice.callback = callback.callback;
@@ -247,10 +252,12 @@ static void AddWaveformBlocks(Ngs2Voice& voice, const Ngs2SamplerVoiceWaveformBl
     if ((param.flags & ~knownFlags) != 0) ngs2_stop("NGS2: waveform block flags " + Ngs2Hex(param.flags) + " are not implemented");
     if ((param.num_blocks != 0 && (voice.channels == 0 || param.blocks == nullptr || param.data == nullptr)) || (voice.channels == 0 && (param.flags & SCE_NGS2_WAVEFORM_BLOCKS_FLAG_APPEND) != 0)) APS5_INVALID_ARG_EX;
     const bool reset = (param.flags & SCE_NGS2_WAVEFORM_BLOCKS_FLAG_RESET) != 0;
+    Ngs2Trace(voice, "blocks", param.flags | param.num_blocks << 16);
     if (!voice.acceptsBlocks && !reset) ngs2_stop("NGS2: the voice waveform was already closed");
     if (reset) {
         ++voice.waveformRevision;
         voice.blocks.clear();
+        voice.lastUserData = 0;
         voice.phase = 0;
         voice.waveformEnd = nullptr;
         if (voice.waveformType == SCE_NGS2_WAVEFORM_TYPE_ATRAC9) Ngs2RestartAtrac9(voice);
@@ -421,14 +428,35 @@ struct Ps4CompressorParam {
     std::uint32_t reserved;
 };
 
+static void TraceBlocks(Ngs2Voice& voice, const Ngs2SamplerVoiceWaveformBlocksParam& param) {
+    std::uint64_t samples = 0;
+    for (std::uint32_t i = 0; i < param.num_blocks && param.blocks; ++i) samples += param.blocks[i].num_samples;
+    // The usual refill (one block, continue flag, onto queued blocks) is summed; the rest is shown.
+    if (param.flags == SCE_NGS2_WAVEFORM_BLOCKS_FLAG_CONTINUE && param.num_blocks == 1 && !voice.blocks.empty()) {
+        ++voice.tracedAdds;
+        voice.tracedSamples += samples;
+        return;
+    }
+    const auto* first = param.num_blocks && param.blocks ? &param.blocks[0] : nullptr;
+    Ngs2StreamTrace(voice, "add blocks flags 0x%x n %u samples %llu (first: %llu bytes, skip %u, repeats %u, user 0x%llx)", param.flags,
+                    param.num_blocks, static_cast<unsigned long long>(samples), first ? static_cast<unsigned long long>(first->data_size) : 0ull,
+                    first ? first->num_skip_samples : 0u, first ? first->num_repeats : 0u,
+                    first ? static_cast<unsigned long long>(first->user_data) : 0ull);
+}
+
 static void ApplySamplerParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& param) {
+    const bool traced = Ngs2StreamTraced(voice);
     switch (param.id) {
         case SCE_NGS2_SAMPLER_VOICE_PARAM_SETUP:
-        case SCE_NGS2_CUSTOM_SAMPLER_VOICE_PARAM_SETUP:
-            SetupSampler(voice, ParamAs<Ngs2SamplerVoiceSetupParam>(param).format);
+        case SCE_NGS2_CUSTOM_SAMPLER_VOICE_PARAM_SETUP: {
+            const auto& format = ParamAs<Ngs2SamplerVoiceSetupParam>(param).format;
+            if (traced) Ngs2StreamTrace(voice, "setup type 0x%x ch %u rate %u", format.waveform_type, format.num_channels, format.sample_rate);
+            SetupSampler(voice, format);
             break;
+        }
         case SCE_NGS2_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS:
         case SCE_NGS2_CUSTOM_SAMPLER_VOICE_PARAM_ADD_WAVEFORM_BLOCKS:
+            if (traced) TraceBlocks(voice, ParamAs<Ngs2SamplerVoiceWaveformBlocksParam>(param));
             AddWaveformBlocks(voice, ParamAs<Ngs2SamplerVoiceWaveformBlocksParam>(param));
             break;
         case SCE_NGS2_SAMPLER_VOICE_PARAM_EXIT_LOOP:
@@ -441,6 +469,7 @@ static void ApplySamplerParam(Ngs2Voice& voice, const Ngs2VoiceParamHeader& para
         case SCE_NGS2_CUSTOM_SAMPLER_VOICE_PARAM_PITCH: {
             const float ratio = ParamAs<Ngs2SamplerVoicePitchParam>(param).ratio;
             if (!std::isfinite(ratio) || ratio < 0.0f) APS5_INVALID_ARG_EX;
+            if (traced && ratio != voice.pitch) Ngs2StreamTrace(voice, "pitch %.3f", ratio);
             voice.pitch = ratio;
             break;
         }
@@ -602,8 +631,15 @@ int APS5_VABI sceNgs2VoiceGetState(uintptr_t voice_handle, Ngs2VoiceState* state
             sampler.envelope_height = 1.0f;
             sampler.num_decoded_samples = voice.decodedSamples;
             sampler.decoded_data_size = voice.decodedBytes;
-            sampler.user_data = voice.blocks.empty() ? 0 : voice.blocks.front().info.user_data;
+            // A drained stream reports its last block, not 0: DW8XL's stream refill takes user_data
+            // as the playing block's number and ignores 0, so a voice that ran dry while the game
+            // was paused (menu) looked two blocks ahead forever and the speech never finished.
+            sampler.user_data = voice.blocks.empty() ? voice.lastUserData : voice.blocks.front().info.user_data;
             sampler.waveform_data = voice.WaveformData();
+            if (voice.stateFlags != found->tracedFlags && Ngs2StreamTraced(voice)) {
+                found->tracedFlags = voice.stateFlags;
+                Ngs2StreamTrace(*found, "game reads state 0x%x user 0x%llx", voice.stateFlags, static_cast<unsigned long long>(sampler.user_data));
+            }
             return SCE_NGS2_OK;
         }
         case SCE_NGS2_RACK_ID_REVERB: {
@@ -687,9 +723,13 @@ int APS5_VABI sceNgs2VoiceQueryInfo(uintptr_t voice_handle, uint32_t info_id, vo
 int APS5_VABI sceNgs2VoiceGetStateFlags(uintptr_t voice_handle, uint32_t* state_flags) {
     if (state_flags == nullptr) return SCE_NGS2_ERROR_INVALID_OUT_ADDRESS;
     const Ngs2Lock lock;
-    const auto* found = Ngs2FindVoice(voice_handle);
+    auto* found = Ngs2FindVoice(voice_handle);
     if (found == nullptr) return SCE_NGS2_ERROR_INVALID_VOICE_HANDLE;
     *state_flags = found->stateFlags;
+    if (found->stateFlags != found->tracedFlags && Ngs2StreamTraced(*found)) {
+        found->tracedFlags = found->stateFlags;
+        Ngs2StreamTrace(*found, "game reads state flags 0x%x", found->stateFlags);
+    }
     return SCE_NGS2_OK;
 }
 

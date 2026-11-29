@@ -153,6 +153,9 @@ struct Ngs2Voice {
     std::uint64_t decodedBytes = 0;
     std::uint64_t waveformRevision = 0;
     const std::uint8_t* waveformEnd = nullptr;
+    // user_data of the block that played last: the sampler state keeps reporting it once the
+    // queue has run dry (DW8XL's stream refill counts blocks by it, see sceNgs2VoiceGetState).
+    std::uintptr_t lastUserData = 0;
     Ngs2VoiceCallbackHandler callback = nullptr;
     std::uintptr_t callbackData = 0;
     std::uint32_t callbackFlags = 0;
@@ -173,6 +176,10 @@ struct Ngs2Voice {
     bool rendering = false;
     bool rendered = false;
     bool hasSamples = false;
+    // Stream trace (Ngs2StreamTrace): block additions not yet printed, last state the game read.
+    std::uint32_t tracedAdds = 0;
+    std::uint64_t tracedSamples = 0;
+    std::uint32_t tracedFlags = 0xffffffffu;
 
     void SetEvent(std::uint32_t eventId);
     void ResetSetup();
@@ -214,6 +221,9 @@ struct Ngs2System {
 std::string Ngs2Hex(std::uint32_t value);
 const std::uint8_t* Ngs2StreamEnd(const Ngs2Voice& voice, const Ngs2Block& block);
 std::recursive_mutex& Ngs2Mutex();
+void Ngs2Trace(const Ngs2Voice& voice, const char* what, std::uint32_t value);
+bool Ngs2StreamTraced(const Ngs2Voice& voice);
+void Ngs2StreamTrace(Ngs2Voice& voice, const char* format, ...);
 
 class Ngs2Lock {
 public:

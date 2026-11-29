@@ -75,6 +75,7 @@ bool Ngs2FinishBlock(Ngs2Voice& voice) {
     };
     if (!repeat) {
         voice.waveformEnd = voice.waveformType == SCE_NGS2_WAVEFORM_TYPE_ATRAC9 ? block.data + block.dataCursor : block.streaming ? Ngs2StreamEnd(voice, block) : FrameAt(voice, block, block.info.num_samples);
+        voice.lastUserData = block.info.user_data;
         voice.blocks.pop_front();
     }
     const auto revision = voice.waveformRevision;
@@ -180,6 +181,7 @@ static void ApplyEnvelope(Ngs2Voice& voice, std::uint32_t grain) {
             for (std::uint32_t c = 0; c < voice.channels; c++)
                 std::fill(voice.samples.begin() + c * grain + i, voice.samples.begin() + (c + 1) * grain, 0.0f);
             voice.state = Ngs2PlayState::Stopped;
+            Ngs2Trace(voice, "envelope end", 0);
             return;
         }
         for (std::uint32_t c = 0; c < voice.channels; c++) voice.samples[c * grain + i] *= gain;
@@ -223,6 +225,7 @@ static void RenderSampler(Ngs2Voice& voice, std::uint32_t grain, std::uint32_t s
     const bool buffered = voice.waveformType == SCE_NGS2_WAVEFORM_TYPE_ATRAC9 && voice.atrac9.windowCursor * voice.channels < voice.atrac9.window.size();
     if (voice.state == Ngs2PlayState::Playing && voice.blocks.empty() && !buffered && !voice.acceptsBlocks && std::none_of(voice.filters.begin(), voice.filters.end(), HasHistory)) {
         voice.state = Ngs2PlayState::Empty;
+        Ngs2Trace(voice, "waveform end", 0);
     }
 }
 

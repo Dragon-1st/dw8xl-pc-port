@@ -1076,6 +1076,21 @@ bool HandleEvent(const SDL_Event& event) {
             }
             return true;
         }
+        // F10: thread stacks and audio voices into the log (probe.c polls SANCTUARY_DUMP_FILE),
+        // for a game that waits forever on something without freezing.
+        if (event.key.key == SDLK_F10) {
+            static const char* dump_file = std::getenv("SANCTUARY_DUMP_FILE");
+            if (!dump_file || !*dump_file) {
+                return false;
+            }
+            if (down && !event.key.repeat) {
+                if (FILE* f = std::fopen(dump_file, "wb")) {
+                    std::fclose(f);
+                    ShowNotice("Diagnostics written to the log (F10)", 3000);
+                }
+            }
+            return true;
+        }
         if (down && !event.key.repeat && capture_key && event.key.key == SDLK_F11) {
             Vulkan::FrameCapture::Request();
             return true;

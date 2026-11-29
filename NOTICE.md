@@ -83,3 +83,9 @@ here with the date of the change. Later changes are recorded in the git history 
 - In-game menu and launcher: temporal anti-aliasing (off / FSR 3 / DLSS), sharpness, frame
   generation, object motion, FXAA with temporal AA (`gpu/shim/sanctuary_overlay.cpp`,
   `sanctuary_settings.cpp`, `launcher/dw8xl_launcher.pyw`).
+- `src/ngs2/Render.cpp`, `Voice.cpp`: a drained sampler voice keeps reporting its last block's
+  `user_data` (story dialogue never closed after opening the menu during speech).
+- Hang diagnostics: F10 in the game (`gpu/shim/sanctuary_overlay.cpp`) writes thread stacks with
+  names, event flag waiters (`src/runtime_extra.c`), the game's sound stream objects (`src/probe.c`)
+  and NGS2 voice state (`src/ngs2/System.cpp`) to the log; `SANCTUARY_NGS2_STREAM_TRACE=1` logs
+  the calls on stream voices.

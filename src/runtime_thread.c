@@ -311,6 +311,20 @@ static void set_host_name(const char *name) {
     char host[16]={0};
     memcpy(host,name,strnlen(name,sizeof(host)-1));
     pthread_setname_np(pthread_self(),host);
+#ifdef _WIN32
+    /* The Windows name too: the thread dump (probe.c) prints it. Windows 10 1607+. */
+    typedef HRESULT (WINAPI *SetDescription)(HANDLE,PCWSTR);
+    static SetDescription set_description;
+    static int looked_up;
+    if (!looked_up) { set_description=(SetDescription)(void (*)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"),"SetThreadDescription"); looked_up=1; }
+    if (set_description) {
+        wchar_t wide[32];
+        size_t i=0;
+        for (; name[i] && i<sizeof(wide)/sizeof(*wide)-1; ++i) wide[i]=(unsigned char)name[i];
+        wide[i]=0;
+        set_description(GetCurrentThread(),wide);
+    }
+#endif
 }
 #ifdef _WIN32
 #define exit_setjmp(t) sanctuary_setjmp((t)->exit_jump)

@@ -118,6 +118,62 @@ static ABI int32_t ef_poll(EventFlag *handle, uint64_t bits, uint32_t mode, uint
     pthread_mutex_unlock(&f->lock);
     return r;
 }
+/* Who waits on which flag right now, for the thread dump (runtime_eventflag_dump, F10). */
+typedef struct EfWaiter { EventFlag *flag; uint64_t bits; uint32_t mode, timeout; unsigned long thread; struct timespec since; } EfWaiter;
+static EfWaiter ef_waiters[512];
+static pthread_mutex_t ef_waiters_lock=PTHREAD_MUTEX_INITIALIZER;
+static EfWaiter *ef_waiter_add(EventFlag *f, uint64_t bits, uint32_t mode, const uint32_t *timeout_us) {
+    EfWaiter *slot=NULL;
+    pthread_mutex_lock(&ef_waiters_lock);
+    for (size_t i=0;i<sizeof(ef_waiters)/sizeof(*ef_waiters);++i) if (!ef_waiters[i].flag) { slot=&ef_waiters[i]; break; }
+    if (slot) {
+        slot->flag=f; slot->bits=bits; slot->mode=mode; slot->timeout=timeout_us ? *timeout_us : 0xffffffffu;
+#ifdef _WIN32
+        slot->thread=GetCurrentThreadId();
+#else
+        slot->thread=(unsigned long)syscall(SYS_gettid);
+#endif
+        clock_gettime(CLOCK_MONOTONIC,&slot->since);
+    }
+    pthread_mutex_unlock(&ef_waiters_lock);
+    return slot;
+}
+static void ef_waiter_remove(EfWaiter *slot) {
+    if (!slot) return;
+    pthread_mutex_lock(&ef_waiters_lock);
+    slot->flag=NULL;
+    pthread_mutex_unlock(&ef_waiters_lock);
+}
+/* Unnamed flags someone waits on (the game's sound streams), for the object scan in probe.c. */
+size_t runtime_eventflag_waited_unnamed(void **out, size_t max) {
+    size_t n=0;
+    pthread_mutex_lock(&ef_waiters_lock);
+    for (size_t i=0;i<sizeof(ef_waiters)/sizeof(*ef_waiters) && n<max;++i) {
+        EventFlag *f=ef_waiters[i].flag;
+        if (!f || f->name[0]) continue;
+        size_t j=0;
+        while (j<n && out[j]!=f) ++j;
+        if (j==n) out[n++]=f;
+    }
+    pthread_mutex_unlock(&ef_waiters_lock);
+    return n;
+}
+void runtime_eventflag_dump(FILE *out) {
+    struct timespec now;
+    clock_gettime(CLOCK_MONOTONIC,&now);
+    fprintf(out,"Event flag waiters:\n");
+    pthread_mutex_lock(&ef_waiters_lock);
+    for (size_t i=0;i<sizeof(ef_waiters)/sizeof(*ef_waiters);++i) {
+        const EfWaiter *w=&ef_waiters[i];
+        if (!w->flag) continue;
+        long long ms=(long long)(now.tv_sec-w->since.tv_sec)*1000+(now.tv_nsec-w->since.tv_nsec)/1000000;
+        fprintf(out,"  thread %lu waits %lld ms on '%s' (%p attr 0x%x) for 0x%llx mode 0x%x timeout %u us; bits now 0x%llx, waiters %u\n",
+                w->thread,ms,w->flag->name,(void *)w->flag,w->flag->attr,(unsigned long long)w->bits,w->mode,w->timeout,
+                (unsigned long long)w->flag->bits,w->flag->waiters);
+    }
+    pthread_mutex_unlock(&ef_waiters_lock);
+    fflush(out);
+}
 static ABI int32_t ef_wait(EventFlag *handle, uint64_t bits, uint32_t mode, uint64_t *result, uint32_t *timeout_us) {
     EventFlag *f=flag(handle);
     if (!f) return ERR(E_SRCH);
@@ -133,6 +189,7 @@ static ABI int32_t ef_wait(EventFlag *handle, uint64_t bits, uint32_t mode, uint
     uint64_t generation=f->generation;
     int32_t r=0;
     ++f->waiters;
+    EfWaiter *registered=ef_match(f,bits,mode) ? NULL : ef_waiter_add(f,bits,mode,timeout_us);
     while (!ef_match(f,bits,mode)) {
         if (f->generation!=generation) { r=f->deleted ? ERR(E_SRCH) : ERR(E_CANCELED); break; }
         if (timeout_us) {
@@ -142,6 +199,7 @@ static ABI int32_t ef_wait(EventFlag *handle, uint64_t bits, uint32_t mode, uint
         } else pthread_cond_wait(&f->cond,&f->lock);
     }
     --f->waiters;
+    ef_waiter_remove(registered);
     if (!r) ef_consume(f,bits,mode,result);
     else if (result) *result=f->bits;
     pthread_mutex_unlock(&f->lock);

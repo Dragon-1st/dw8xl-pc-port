@@ -1,8 +1,11 @@
 #include <algorithm>
+#include <chrono>
 #include <condition_variable>
 #include <cstddef>
 #include <cstdint>
+#include <cstdarg>
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <map>
 #include <memory>
@@ -451,3 +454,118 @@ int APS5_VABI sceNgs2ReportUnregisterHandler(Ngs2Handle report_handle) {
 }
 
 #pragma GCC visibility pop
+
+// Diagnostics for a hang report (runtime_ngs2_dump, from the thread dump hotkey): the voices in use
+// and the last voice events. Recorded under the NGS2 lock; the dump only reads.
+namespace {
+struct Ngs2TraceEntry {
+    std::uint64_t ms;
+    const Ngs2Voice* voice;
+    const char* what;
+    std::uint32_t value;
+    std::uint32_t repeats; // the same entry again (stream blocks every grain)
+};
+constexpr std::size_t TRACE_SIZE = 256;
+struct Ngs2TraceRing {
+    Ngs2TraceEntry entries[TRACE_SIZE];
+    std::size_t next = 0;
+};
+Ngs2TraceRing trace_small, trace_large; // racks of up to 16 voices (streams, movie) / the others
+std::uint64_t NowMs() {
+    using namespace std::chrono;
+    return static_cast<std::uint64_t>(duration_cast<milliseconds>(steady_clock::now().time_since_epoch()).count());
+}
+} // namespace
+
+// SANCTUARY_NGS2_STREAM_TRACE=1 (diagnostics): the game's calls on stream voices (racks of up to 16
+// sampler voices: music, speech) in the log. Repeated block additions are summed into one line.
+bool Ngs2StreamTraced(const Ngs2Voice& voice) {
+    static const bool enabled = [] {
+        const char* env = std::getenv("SANCTUARY_NGS2_STREAM_TRACE");
+        return env && *env == '1';
+    }();
+    return enabled && voice.rack && voice.rack->rackId == SCE_NGS2_RACK_ID_SAMPLER && voice.rack->voices.size() <= 16;
+}
+
+void Ngs2StreamTrace(Ngs2Voice& voice, const char* format, ...) {
+    static const std::uint64_t start = NowMs();
+    char text[256];
+    va_list args;
+    va_start(args, format);
+    std::vsnprintf(text, sizeof(text), format, args);
+    va_end(args);
+    if (voice.tracedAdds) {
+        std::printf("NGS2 stream %+.3f %p: %u block adds, %llu samples\n", (NowMs() - start) / 1000.0, static_cast<const void*>(&voice),
+                    voice.tracedAdds, static_cast<unsigned long long>(voice.tracedSamples));
+        voice.tracedAdds = 0;
+        voice.tracedSamples = 0;
+    }
+    std::printf("NGS2 stream %+.3f %p: %s (state 0x%x flags 0x%x blocks %zu decoded %llu)\n", (NowMs() - start) / 1000.0,
+                static_cast<const void*>(&voice), text, static_cast<unsigned>(voice.state), voice.stateFlags, voice.blocks.size(),
+                static_cast<unsigned long long>(voice.decodedSamples));
+    std::fflush(stdout);
+}
+
+void Ngs2Trace(const Ngs2Voice& voice, const char* what, std::uint32_t value) {
+    if (voice.rack && voice.rack->rackId != SCE_NGS2_RACK_ID_SAMPLER && voice.rack->rackId != SCE_NGS2_RACK_ID_CUSTOM_SAMPLER) return;
+    auto& ring = voice.rack && voice.rack->voices.size() <= 16 ? trace_small : trace_large;
+    auto* trace_entries = ring.entries;
+    auto& trace_next = ring.next;
+    // Several streams feed blocks at once: an entry repeated within the last 8 is counted there.
+    for (std::size_t back = 1; back <= 8 && back <= trace_next; ++back) {
+        auto& last = trace_entries[(trace_next - back) % TRACE_SIZE];
+        if (last.voice == &voice && last.what == what && last.value == value) {
+            last.ms = NowMs();
+            ++last.repeats;
+            return;
+        }
+    }
+    trace_entries[trace_next++ % TRACE_SIZE] = {NowMs(), &voice, what, value, 0};
+}
+
+extern "C" void runtime_ngs2_dump(FILE* out) {
+    // Taken if free within 200 ms; otherwise read as is (a report, not game state).
+    bool locked = false;
+    for (int i = 0; i < 20 && !(locked = Ngs2Mutex().try_lock()); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(10));
+    const std::uint64_t now = NowMs();
+    std::fprintf(out, "NGS2 dump%s: %zu systems\n", locked ? "" : " (lock busy, unsynchronized)", Systems().size());
+    for (const auto* system : Systems()) {
+        std::fprintf(out, " system uid=%u renders=%lld rate=%u grain=%u\n", system->uid, static_cast<long long>(system->renderCount),
+                     system->option.sample_rate, system->option.num_grain_samples);
+        for (const auto* rack : system->racks) {
+            unsigned used = 0;
+            for (const auto& voice : rack->voices) used += voice.state != Ngs2PlayState::Empty;
+            std::fprintf(out, "  rack id=0x%x '%s' voices=%zu in use=%u\n", rack->rackId, rack->name, rack->voices.size(), used);
+            if (rack->rackId != SCE_NGS2_RACK_ID_SAMPLER && rack->rackId != SCE_NGS2_RACK_ID_CUSTOM_SAMPLER) continue;
+            for (const auto& voice : rack->voices) {
+                if (voice.state == Ngs2PlayState::Empty) continue;
+                std::fprintf(out, "   voice %p state=0x%x flags=0x%x type=0x%x ch=%u rate=%u pitch=%.3f blocks=%zu accepts=%d ports=%zu cb=0x%x env=%zu/%zu%s decoded=%llu\n",
+                             static_cast<const void*>(&voice), static_cast<unsigned>(voice.state), voice.stateFlags, voice.waveformType,
+                             voice.channels, voice.sampleRate, voice.pitch, voice.blocks.size(), voice.acceptsBlocks ? 1 : 0,
+                             voice.ports.size(), voice.callbackFlags, voice.envelope.forward.size(), voice.envelope.release.size(),
+                             voice.envelope.releasing ? " releasing" : "", static_cast<unsigned long long>(voice.decodedSamples));
+                if (!voice.blocks.empty()) {
+                    const auto& b = voice.blocks.front();
+                    std::fprintf(out, "    front block: size=%llu samples=%u skip=%u repeats=%u/%u cursor=%u streaming=%d available=%llu\n",
+                                 static_cast<unsigned long long>(b.info.data_size), b.info.num_samples, b.info.num_skip_samples,
+                                 b.numRepeated, b.info.num_repeats, b.cursor, b.streaming ? 1 : 0,
+                                 static_cast<unsigned long long>(b.availableFrames));
+                }
+            }
+        }
+    }
+    for (auto* ring : {&trace_large, &trace_small}) {
+    auto* trace_entries = ring->entries;
+    const std::size_t trace_next = ring->next;
+    std::fprintf(out, " last sampler voice events, %s (ms before now):\n", ring == &trace_small ? "streams" : "sound effects");
+    const std::size_t count = trace_next < TRACE_SIZE ? trace_next : TRACE_SIZE;
+    for (std::size_t i = trace_next - count; i < trace_next; ++i) {
+        const auto& e = trace_entries[i % TRACE_SIZE];
+        std::fprintf(out, "  -%llu %p %s 0x%x", static_cast<unsigned long long>(now - e.ms), static_cast<const void*>(e.voice), e.what, e.value);
+        if (e.repeats) std::fprintf(out, " (x%u, time of the last)", e.repeats + 1);
+        std::fputc('\n', out);
+    }
+    }
+    std::fflush(out);
+    if (locked) Ngs2Mutex().unlock();
+}

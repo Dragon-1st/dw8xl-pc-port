@@ -134,14 +134,82 @@ static void describe_address(char *out, size_t size, uintptr_t address) {
  * ponytail: stack scan can list stale return addresses; use a debugger for exact frames. */
 static unsigned watchdog_seconds;
 /* Every other thread's position and the guest return addresses on its stack (resumed after). */
+void runtime_ngs2_dump(FILE *out);
+void runtime_eventflag_dump(FILE *out);
+size_t runtime_eventflag_waited_unnamed(void **out, size_t max);
+/* DW8XL hang reports: find the game's sound stream objects (KTSL2) by their event flag handle at
+ * +0x10 in guest memory and print the fields its stream code uses (eboot 0xc55000-0xc5b000). */
+static void dump_sound_streams(void) {
+    void *flags[32];
+    size_t n=runtime_eventflag_waited_unnamed(flags,32);
+    if (!n) return;
+    fputs("Sound stream objects (event flag at +0x10):\n",stderr);
+    static unsigned char chunk[1<<20];
+    uintptr_t ranges[2][2]={{(uintptr_t)image,(uintptr_t)image+image_size},{0x1000000000ull,0x2000000000ull}};
+    unsigned found=0;
+    for (int r=0;r<2;++r) {
+        MEMORY_BASIC_INFORMATION info;
+        for (uintptr_t at=ranges[r][0]; at<ranges[r][1] && VirtualQuery((void *)at,&info,sizeof(info)); at=(uintptr_t)info.BaseAddress+info.RegionSize) {
+            if (info.State!=MEM_COMMIT || (info.Protect & (PAGE_GUARD|PAGE_NOACCESS)) || !(info.Protect & (PAGE_READWRITE|PAGE_READONLY|PAGE_EXECUTE_READWRITE|PAGE_WRITECOPY))) continue;
+            uintptr_t end=(uintptr_t)info.BaseAddress+info.RegionSize;
+            for (uintptr_t p=(uintptr_t)info.BaseAddress; p<end; p+=sizeof(chunk)) {
+                SIZE_T want=end-p<sizeof(chunk) ? end-p : sizeof(chunk), got=0;
+                if (!ReadProcessMemory(GetCurrentProcess(),(void *)p,chunk,want,&got)) continue;
+                for (SIZE_T o=0; o+8<=got; o+=8) {
+                    uint64_t v; memcpy(&v,chunk+o,8);
+                    for (size_t k=0;k<n;++k) {
+                        if (v!=(uint64_t)(uintptr_t)flags[k] || found>=24) continue;
+                        uintptr_t obj=p+o-0x10;
+                        static const unsigned short offs[]={0x88,0xa8,0xac,0xb0,0xf8,0xfc,0x100,0x104,0x1d8,0x248,0x24c,0x250,0x254,0x258,0x274,
+                                                           0x7300,0x7304,0x7308,0x7360,0x7364,0x736c,0x738c,0xfe38,0xfe68,0xfe70,0xfe88};
+                        fprintf(stderr," flag %p at %p (object %p):",flags[k],(void *)(p+o),(void *)obj);
+                        for (size_t f=0;f<sizeof(offs)/sizeof(*offs);++f) {
+                            uint32_t w=0; SIZE_T g=0;
+                            if (ReadProcessMemory(GetCurrentProcess(),(void *)(obj+offs[f]),&w,4,&g) && g==4) fprintf(stderr," %x=%x",offs[f],w);
+                        }
+                        uint64_t voice=0; SIZE_T g=0;
+                        if (ReadProcessMemory(GetCurrentProcess(),(void *)(obj+0xfe00),&voice,8,&g)) fprintf(stderr," voice@fe00=%llx",(unsigned long long)voice);
+                        fputc('\n',stderr);
+                        /* The head of the object as words, for fields not listed above. */
+                        uint32_t head[0x2c0/4]; SIZE_T hg=0;
+                        if (ReadProcessMemory(GetCurrentProcess(),(void *)obj,head,sizeof(head),&hg) && hg==sizeof(head)) {
+                            for (size_t w=0;w<sizeof(head)/4;w+=16) {
+                                fprintf(stderr,"   +%03zx:",w*4);
+                                for (size_t q=w;q<w+16;++q) fprintf(stderr," %08x",head[q]);
+                                fputc('\n',stderr);
+                            }
+                        }
+                        ++found;
+                    }
+                }
+            }
+        }
+    }
+    fflush(stderr);
+}
+static void thread_name(HANDLE thread, char *out, size_t size) {
+    typedef HRESULT (WINAPI *GetDescription)(HANDLE,PWSTR *);
+    static GetDescription get_description;
+    static int looked_up;
+    if (!looked_up) { get_description=(GetDescription)(void (*)(void))GetProcAddress(GetModuleHandleA("kernel32.dll"),"GetThreadDescription"); looked_up=1; }
+    out[0]=0;
+    PWSTR wide=NULL;
+    if (!get_description || FAILED(get_description(thread,&wide)) || !wide) return;
+    size_t i=0;
+    for (; wide[i] && i+1<size; ++i) out[i]=wide[i]<128 ? (char)wide[i] : '?';
+    out[i]=0;
+    LocalFree(wide);
+}
 static void dump_threads(void) {
     HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);
     THREADENTRY32 entry={.dwSize=sizeof(entry)};
     const DWORD pid=GetCurrentProcessId(), self=GetCurrentThreadId();
     for (BOOL ok=Thread32First(snap,&entry); ok; ok=Thread32Next(snap,&entry)) {
         if (entry.th32OwnerProcessID!=pid || entry.th32ThreadID==self) continue;
-        HANDLE thread=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,entry.th32ThreadID);
+        HANDLE thread=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT|THREAD_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ThreadID);
         if (!thread) continue;
+        char name[64];
+        thread_name(thread,name,sizeof(name));
         CONTEXT c={.ContextFlags=CONTEXT_CONTROL|CONTEXT_INTEGER};
         static uintptr_t stack[4096];
         SIZE_T got=0;
@@ -155,7 +223,7 @@ static void dump_threads(void) {
         if (have) {
             char where[MAX_PATH+96];
             describe_address(where,sizeof(where),(uintptr_t)c.Rip);
-            fprintf(stderr,"thread %lu at %s rdi=0x%llx\n",entry.th32ThreadID,where,(unsigned long long)c.Rdi);
+            fprintf(stderr,"thread %lu '%s' at %s rdi=0x%llx\n",entry.th32ThreadID,name,where,(unsigned long long)c.Rdi);
             for (size_t i=0, shown=0; i<got/sizeof(*stack) && shown<10; ++i)
                 if (stack[i]-(uintptr_t)image<image_size) {
                     fprintf(stderr,"  guest return 0x%" PRIxPTR "\n",stack[i]-(uintptr_t)image); ++shown;
@@ -180,6 +248,10 @@ static DWORD WINAPI dump_request_thread(LPVOID path) {
         if (GetFileAttributesA((const char *)path)==INVALID_FILE_ATTRIBUTES) continue;
         fprintf(stderr,"DUMP %u: thread stacks on request:\n",n++);
         dump_threads();
+        runtime_eventflag_dump(stderr);
+        dump_sound_streams();
+        runtime_ngs2_dump(stderr);
+        runtime_report(); fflush(stdout);
         DeleteFileA((const char *)path);
     }
     return 0;
@@ -847,6 +919,16 @@ int main(int argc, char **argv) {
     if (watchdog_seconds) CloseHandle(CreateThread(NULL,0,watchdog_thread,NULL,0,NULL));
     CloseHandle(CreateThread(NULL,0,start_watch_thread,NULL,0,NULL));
     { const char *dump_file=getenv("SANCTUARY_DUMP_FILE");
+      /* Default: <data dir>/user/dump.request, so F10 (sanctuary_overlay.cpp) works from any launcher. */
+      static char default_dump[MAX_PATH+64];
+      const char *data_dir=getenv("SANCTUARY_DATA_DIR");
+      if ((!dump_file || !*dump_file) && data_dir && *data_dir) {
+          snprintf(default_dump,sizeof(default_dump),"%s/user/dump.request",data_dir);
+          SetEnvironmentVariableA("SANCTUARY_DUMP_FILE",default_dump);
+          _putenv_s("SANCTUARY_DUMP_FILE",default_dump);
+          dump_file=default_dump;
+      }
+      if (dump_file && *dump_file) DeleteFileA(dump_file);
       if (dump_file && *dump_file) CloseHandle(CreateThread(NULL,0,dump_request_thread,(LPVOID)dump_file,0,NULL)); }
 #else
     page_size = (size_t)sysconf(_SC_PAGESIZE);

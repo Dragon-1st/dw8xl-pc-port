@@ -630,6 +630,10 @@ class Launcher(tk.Tk):
                    SANCTUARY_VSYNC='1' if self.cfg['vsync'] else '0',
                    SANCTUARY_KEY_MAP=game_profiles.key_map_spec(self.cfg['keys']),
                    PYTHONIOENCODING='utf-8')
+        # F10 in the game: thread stacks and audio voices into run.log (for a game stuck waiting).
+        dump_request = DATA / 'user' / 'dump.request'
+        dump_request.unlink(missing_ok=True)
+        env['SANCTUARY_DUMP_FILE'] = str(dump_request.resolve())
         if self.cfg['pad']:
             env['SANCTUARY_PAD_MAP'] = ','.join(f'{b}={c}' for b, c in self.cfg['pad'].items())
         if self.cfg['use_update'] and self.cfg['update_dir']:
