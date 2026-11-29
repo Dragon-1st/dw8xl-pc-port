@@ -1,0 +1,26 @@
+# Game files, saves and anything generated from them: never commit these (docs/GAME_FILES.md).
+dump/
+user/
+UserData/
+*.pkg
+*.sfo
+*.prx
+eboot.bin
+eboot.elf
+dw8xl.ini
+launcher.json
+*.log
+
+# Build and release output (toolchain/: the launcher's portable MSYS2)
+toolchain/
+out/
+build/
+dist/
+pgo/
+__pycache__/
+*.pyc
+
+# Local tools and editors
+.claude/
+.vscode/
+.idea/

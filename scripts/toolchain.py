@@ -1,0 +1,130 @@
+"""The launcher's Build page: a portable MSYS2 CLANG64 toolchain (downloaded on first use, nothing
+is installed system-wide) and the runtime build (build.sh) from the bundled or local source.
+
+Every step takes `log(line)` for its output; they run on a worker thread.
+
+SPDX-License-Identifier: GPL-2.0-or-later
+"""
+import os
+import shutil
+import subprocess
+import urllib.request
+import zipfile
+from pathlib import Path
+
+MSYS2_URL = 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe'
+PACKAGES = ('git patch '
+            'mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja '
+            'mingw-w64-clang-x86_64-pkgconf mingw-w64-clang-x86_64-python '
+            'mingw-w64-clang-x86_64-vulkan-headers mingw-w64-clang-x86_64-vulkan-loader '
+            'mingw-w64-clang-x86_64-vulkan-memory-allocator mingw-w64-clang-x86_64-glslang '
+            'mingw-w64-clang-x86_64-sdl3 mingw-w64-clang-x86_64-fmt mingw-w64-clang-x86_64-boost '
+            'mingw-w64-clang-x86_64-robin-map mingw-w64-clang-x86_64-xxhash mingw-w64-clang-x86_64-ffmpeg '
+            'mingw-w64-clang-x86_64-zydis mingw-w64-clang-x86_64-spirv-tools '
+            'mingw-w64-clang-x86_64-spirv-headers mingw-w64-clang-x86_64-spirv-cross').split()
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+
+class BuildError(Exception):
+    pass
+
+
+def posix(path):
+    """C:\\a\\b -> /c/a/b for the MSYS2 shell."""
+    path = Path(path).resolve()
+    return '/' + path.drive[0].lower() + path.as_posix()[2:]
+
+
+def stream(args, log, env=None, cwd=None):
+    """Runs a command, passing each output line to log; raises BuildError on failure."""
+    log('$ ' + ' '.join(str(a) for a in args))
+    process = subprocess.Popen([str(a) for a in args], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                               stdin=subprocess.DEVNULL, env=env, cwd=cwd, creationflags=NO_WINDOW,
+                               text=True, encoding='utf-8', errors='replace', bufsize=1)
+    for line in process.stdout:
+        log(line.rstrip())
+    if process.wait():
+        raise BuildError(f'{Path(str(args[0])).name} failed (exit code {process.returncode})')
+
+
+class Toolchain:
+    def __init__(self, root):
+        self.root = Path(root)            # .../msys64
+
+    @property
+    def clang_bin(self):
+        return self.root / 'clang64' / 'bin'
+
+    def ready(self):
+        return (self.clang_bin / 'clang.exe').is_file() and (self.clang_bin / 'cmake.exe').is_file()
+
+    def bash(self, script, log, cwd=None):
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MSYS', 'MINGW', 'SANCTUARY_'))}
+        env.update(MSYSTEM='CLANG64', CHERE_INVOKING='1', MSYS2_PATH_TYPE='minimal', LANG='C.UTF-8')
+        stream([self.root / 'usr' / 'bin' / 'bash.exe', '-lc', script], log, env=env, cwd=cwd)
+
+    def install(self, log, progress=lambda text: None):
+        """Downloads MSYS2 (if missing) and the CLANG64 packages the runtime needs."""
+        if not (self.root / 'usr' / 'bin' / 'bash.exe').is_file():
+            parent = self.root.parent
+            parent.mkdir(parents=True, exist_ok=True)
+            archive = parent / 'msys2-base.sfx.exe'
+            progress('下载 MSYS2 …')
+            log(f'Downloading {MSYS2_URL}')
+            with urllib.request.urlopen(MSYS2_URL, timeout=60) as response, open(archive, 'wb') as out:
+                total = int(response.headers.get('Content-Length') or 0)
+                done = 0
+                while chunk := response.read(1 << 20):
+                    out.write(chunk)
+                    done += len(chunk)
+                    if total:
+                        progress(f'下载 MSYS2 … {done * 100 // total}%')
+            progress('解压 MSYS2 …')
+            stream([archive, '-y', f'-o{parent}'], log)     # creates parent/msys64
+            archive.unlink(missing_ok=True)
+            progress('初始化 MSYS2 …')
+            self.bash('true', log)                         # first start: keyring, home folder
+        # pacman's signing keyring: the first interactive start makes it, a headless one does not.
+        progress('初始化软件包密钥 …')
+        self.bash('[ -d /etc/pacman.d/gnupg ] || { pacman-key --init && pacman-key --populate; }', log)
+        progress('更新软件包数据库 …')
+        self.bash('pacman -Syu --noconfirm --disable-download-timeout', log)
+        self.bash('pacman -Syu --noconfirm --disable-download-timeout', log)  # after a core update
+        progress('安装编译工具与依赖库（约 1.5 GB）…')
+        self.bash('pacman -S --needed --noconfirm --disable-download-timeout ' + ' '.join(PACKAGES), log)
+        if not self.ready():
+            raise BuildError('工具链安装不完整')
+
+
+def unpack_source(archive, target, log):
+    """Extracts the bundled source archive (a fresh copy each build; out/ is kept for speed)."""
+    target = Path(target)
+    keep = target / 'out'
+    for item in target.iterdir() if target.is_dir() else ():
+        if item != keep:
+            shutil.rmtree(item) if item.is_dir() else item.unlink()
+    target.mkdir(parents=True, exist_ok=True)
+    with zipfile.ZipFile(archive) as z:
+        names = z.namelist()
+        prefix = names[0].split('/')[0] + '/' if all(n.startswith(names[0].split('/')[0] + '/') for n in names) else ''
+        for name in names:
+            relative = name[len(prefix):]
+            if not relative:
+                continue
+            path = target / relative
+            if name.endswith('/'):
+                path.mkdir(parents=True, exist_ok=True)
+            else:
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(z.read(name))
+    log(f'Source: {len(names)} files in {target}')
+
+
+def build(toolchain, source, log, progress=lambda text: None):
+    """bash build.sh in `source`; returns the built dw8xl-runtime.exe."""
+    progress('编译运行时（首次约 15–30 分钟）…')
+    toolchain.bash(f"cd '{posix(source)}' && bash build.sh", log)
+    exe = Path(source) / 'out' / 'dw8xl-runtime.exe'
+    if not exe.is_file():
+        raise BuildError('没有生成 dw8xl-runtime.exe')
+    return exe

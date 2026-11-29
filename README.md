@@ -1,0 +1,150 @@
+<p align="center">
+  <img src="launcher/dw8xl.png" width="96" alt="DW8XL PC Port icon">
+</p>
+
+<h1 align="center">DW8XL PC Port</h1>
+
+<p align="center">
+  An unofficial native PC runtime for the PS4 release of <i>Dynasty Warriors 8: Xtreme Legends</i>
+</p>
+
+<p align="center">
+  <b>English</b> · <a href="README.zh-CN.md">简体中文</a>
+</p>
+
+<p align="center">
+  <img alt="License: GPL v2" src="https://img.shields.io/badge/license-GPL--2.0-blue">
+  <img alt="Platform: Windows x64" src="https://img.shields.io/badge/platform-Windows%2010%2F11%20x64-lightgrey">
+  <img alt="Graphics: Vulkan 1.3" src="https://img.shields.io/badge/graphics-Vulkan%201.3-red">
+</p>
+
+---
+
+> [!IMPORTANT]
+> This repository contains **source code only**. It does not contain and will never distribute game
+> files, system firmware, keys, or any data derived from them. You need a legitimate copy of the game
+> and must dump the decrypted files from **your own** PS4 (see [docs/GAME_FILES.md](docs/GAME_FILES.md)).
+> This project is not affiliated with or endorsed by KOEI TECMO, Omega Force or Sony Interactive
+> Entertainment; the game's name is used only to describe compatibility.
+
+## Overview
+
+DW8XL PC Port runs the PS4 game's own executable natively on x86-64 Windows. PS4 system libraries
+are reimplemented at a high level (HLE), and the game's GCN shaders are translated to Vulkan.
+It builds on [SanctuaryPort](https://github.com/CaduGimenes/SanctuaryPort) (native runtime) and
+[shadPS4](https://github.com/shadps4-emu/shadPS4) (GPU and shader recompiler core).
+
+### Highlights
+
+- **Native execution**: no CPU emulation; large battles run at the game's 60 FPS.
+- **Launcher**: unpack your own PKG, pick display, keyboard and controller settings, build the runtime
+  from source; ships as a single folder with no installation.
+- **Keyboard and mouse** with the official PC release's default layout; remappable keys and controller buttons.
+- **Temporal anti-aliasing** with AMD FSR 3.1 (most recent GPUs) or NVIDIA DLSS (RTX, optional),
+  using motion vectors for the camera and for every character.
+- **Frame generation** with FSR 3 (60 → ~120 FPS on high refresh rate displays).
+- **In-game settings menu** (`Insert`), borderless / windowed / exclusive fullscreen, FXAA, RCAS sharpening.
+
+## Status
+
+| | |
+| --- | --- |
+| Tested release | Hong Kong / Chinese `CUSA00159`, base game 1.00 |
+| Platform | Windows 10/11 x64, Vulkan 1.3 GPU (tested on an RTX 3060 Laptop GPU) |
+| Working | Story, battles, saving and loading, movies, audio, controllers |
+| Not implemented | Online features (PSN leaderboards, TUS), share / streaming, the built-in browser |
+
+Other regions are untested and may need their own profile in [`scripts/game_profiles.py`](scripts/game_profiles.py).
+
+## Getting started
+
+The release is a self-contained folder; no Python, compiler or other dependency is needed.
+The launcher's interface is in Chinese; the labels are given below with a translation.
+
+1. Run `DW8XL.exe` (the launcher).
+2. **游戏** (Game) tab: select your decrypted game folder, or use **解包本体 PKG…** (unpack base game PKG) with a fake PKG
+   made from your own console.
+3. If the release has no runtime (`Runtime\bin` is empty), open **编译运行时** (Build runtime) and click
+   **编译并安装运行时** (build and install). The launcher downloads a portable MSYS2 toolchain (~1.5 GB, kept in
+   `UserData\toolchain`, nothing is installed system-wide) and compiles the bundled source.
+4. Adjust settings and key bindings, then click **开始游戏** (Start game).
+
+Settings are stored in `UserData\dw8xl.ini`; the in-game menu edits the same file.
+
+### Default controls
+
+| Action | Key |
+| --- | --- |
+| Move / camera | `W` `A` `S` `D` / `T` `F` `G` `H` |
+| Normal / charge attack | `J` / `I` |
+| Musou / awakening | `L` / `R` |
+| Jump / guard | `M` / `Left Shift` |
+| Switch weapon / call horse / map | `O` / `/` / `.` |
+| Pause / info screen | `,` / `F1` |
+| Bodyguard orders (D-pad) | Arrow keys |
+| Confirm / back in menus | `Enter` / `Esc` |
+
+| Shortcut | Function |
+| --- | --- |
+| `Alt+Enter` | Toggle windowed / borderless fullscreen |
+| `Insert` or controller `LT` + right stick click | Settings menu (includes *Quit game*) |
+| `Alt+F4` | Quit |
+
+## Graphics enhancements
+
+| Feature | Description |
+| --- | --- |
+| Temporal anti-aliasing | FSR 3.1 or DLSS at native 1080p, before the game's post-processing |
+| Character motion vectors | Tell FSR 3 / DLSS how each character moves (less shimmering and ghosting in crowds) |
+| Frame generation | FSR 3 inserts a frame between two real ones; needs temporal AA and a 120 Hz+ display |
+| FXAA | Can be combined with FSR 3 / DLSS to further smooth thin glowing edges |
+
+DLSS needs NVIDIA's runtime DLL, which is not part of this repository; release builds include it
+when it was available at packaging time. Technical details: [docs/UPSCALER.md](docs/UPSCALER.md).
+
+## Building from source
+
+Windows 10/11 x64 with MSYS2 CLANG64:
+
+```bash
+bash build.sh                  # runtime: out/dw8xl-runtime.exe
+python tools/make_release.py   # release folder: dist/DW8XL
+```
+
+The full guide, including the optional DLSS bridge, is in [docs/BUILDING.md](docs/BUILDING.md).
+The launcher also runs from source: `python launcher/dw8xl_launcher.pyw`.
+
+## Repository layout
+
+| Path | Contents |
+| --- | --- |
+| `src/` | Native runtime: HLE of PS4 system libraries, loader, threads, save data, input |
+| `gpu/` | GPU library: shadPS4 video core and shader recompiler (`gpu/shadps4`), window and menu (`gpu/shim`), third-party code |
+| `scripts/`, `run.py` | Boot flow: eboot analysis, linking the game's own modules, per-game profiles |
+| `launcher/` | Launcher (Python / tkinter, packaged as `DW8XL.exe`) |
+| `tools/` | Release packaging, toolchain helpers, ELF and NID tools |
+| `docs/` | Building, game files, frame analysis and upscaler notes |
+| `tests/` | Unit and regression tests |
+
+## Credits
+
+- [SanctuaryPort](https://github.com/CaduGimenes/SanctuaryPort) by Cadu Gimenes and contributors, and
+  the projects it builds on (knack_pc, wipeout_pc, SpartanPort, bbport, LibOrbisPkg).
+- [shadPS4](https://github.com/shadps4-emu/shadPS4) for the GPU and shader recompiler core.
+- [AMD FidelityFX](https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK) (FSR 3.1),
+  [NVIDIA DLSS](https://github.com/NVIDIA/DLSS), [SDL](https://www.libsdl.org), [Dear ImGui](https://github.com/ocornut/imgui)
+  and the other libraries listed in [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).
+
+## License
+
+Licensed under the **GNU General Public License v2** ([LICENSE](LICENSE)), as is SanctuaryPort;
+the shadPS4 code is GPL-2.0-or-later. Third-party components keep their own licenses
+([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Changes from upstream are listed in [NOTICE.md](NOTICE.md).
+
+When distributing binaries you must also provide the complete corresponding source code
+(GPL v2 section 3) and the license texts in `Runtime/licenses/` (copied by `tools/make_release.py`),
+and you must not include any game files. FFmpeg from MSYS2 is declared GPL-3.0-or-later; read
+[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md#distributing-binaries-ffmpeg) before publishing binaries.
+
+*Dynasty Warriors* and *Xtreme Legends* are trademarks of KOEI TECMO GAMES. PlayStation and PS4 are
+trademarks of Sony Interactive Entertainment.

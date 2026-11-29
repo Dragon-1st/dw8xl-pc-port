@@ -1,0 +1,21 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sanctuary: reversible tonemap of the HDR scene color before the temporal upscaler (DW8XL).
+// The game's glows (rim light on characters) are ~100x brighter than the scene: averaged in
+// linear light, an edge pixel 10% covered is still far above white after the game's tonemap,
+// so anti-aliasing left hard, jagged glow edges. c / (1 + max(c)) keeps them in 0..1 for the
+// upscaler; upscale_merge.comp undoes it (c / (1 - max(c))). Alpha is the game's, untouched.
+#version 450
+
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(binding = 0, rgba16f) uniform image2D scene;
+
+void main() {
+    const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
+    if (any(greaterThanEqual(pixel, imageSize(scene)))) {
+        return;
+    }
+    const vec4 c = imageLoad(scene, pixel);
+    const vec3 rgb = max(c.rgb, vec3(0.0)); // also turns NaN into 0
+    imageStore(scene, pixel, vec4(rgb / (1.0 + max(max(rgb.r, rgb.g), rgb.b)), c.a));
+}

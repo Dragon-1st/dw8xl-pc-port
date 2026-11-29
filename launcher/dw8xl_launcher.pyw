@@ -1,0 +1,701 @@
+"""DW8XL Port launcher: prepares the game from your own PKG, builds the runtime, edits the settings
+and key bindings, and starts the game.
+
+Layouts:
+  release (DW8XL.exe, PyInstaller)  <dir>/DW8XL.exe, <dir>/Runtime/, <dir>/Source/, data <dir>/UserData
+  source tree                       python launcher/dw8xl_launcher.pyw; runtime and data: the repo
+SANCTUARY_DATA_DIR overrides the data folder.
+
+The packaged exe also runs the game scripts, so a release needs no Python installed:
+  DW8XL.exe --run [args]            run.py
+  DW8XL.exe --script <file> [args]  one of scripts/*.py (run.py starts them this way)
+
+SPDX-License-Identifier: GPL-2.0-or-later
+"""
+import json
+import os
+import queue
+import runpy
+import subprocess
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+FROZEN = getattr(sys, 'frozen', False)
+if FROZEN:
+    APP = Path(sys.executable).resolve().parent
+    RUNTIME = APP / 'Runtime'
+    DEFAULT_DATA = APP / 'UserData'
+else:
+    APP = RUNTIME = Path(__file__).resolve().parent.parent
+    DEFAULT_DATA = RUNTIME
+DATA = Path(os.environ.get('SANCTUARY_DATA_DIR') or DEFAULT_DATA)
+sys.path.insert(0, str(RUNTIME / 'scripts'))
+
+
+def dispatch():
+    """--run / --script: the packaged exe acting as Python for run.py and its scripts."""
+    if len(sys.argv) > 1 and sys.argv[1] == '--run':
+        sys.argv = [str(RUNTIME / 'run.py')] + sys.argv[2:]
+        runpy.run_path(sys.argv[0], run_name='__main__')
+        return True
+    if len(sys.argv) > 2 and sys.argv[1] == '--script':
+        sys.argv = sys.argv[2:]
+        sys.path.insert(0, str(Path(sys.argv[0]).parent))
+        runpy.run_path(sys.argv[0], run_name='__main__')
+        return True
+    return False
+
+
+if dispatch():
+    sys.exit(0)
+
+import tkinter as tk                                   # noqa: E402  (not needed by --run/--script)
+from tkinter import filedialog, messagebox, scrolledtext, ttk   # noqa: E402
+
+import game_profiles                                   # noqa: E402
+
+TITLE = 'DW8XL Port'
+CONFIG = DATA / 'launcher.json'
+INI = DATA / 'dw8xl.ini'
+LOG = DATA / 'run.log'
+TITLE_IDS = ('CUSA00159',)       # tested: HK / Asia, Chinese
+TOOLCHAIN = DATA / 'toolchain' / 'msys64'
+BUILD_DIR = DATA / 'build' / 'source'
+SOURCE_ZIP = APP / 'Source' / 'dw8xl-source.zip'
+NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
+
+DEFAULTS = {'game_dir': '', 'update_dir': '', 'use_update': False, 'gamma': 1.0, 'vsync': False,
+            'keys': dict(game_profiles.DW8XL_KEYS), 'pad': {}, 'perf_stats': False, 'diagnostics': False}
+INI_DEFAULTS = {'display_mode': 'windowed', 'anisotropy': '16', 'fxaa': '0', 'rcas': '0',
+                'rcas_strength': '75', 'show_fps': '0', 'vibration': '100', 'mouse_lock': '0',
+                'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1'}
+TEMPORAL_AA = [('off', '关'), ('fsr3', 'FSR 3'), ('dlss', 'DLSS（NVIDIA RTX）')]
+DISPLAY_MODES = [('windowed', '窗口'), ('borderless', '无边框全屏'), ('fullscreen', '独占全屏')]
+ANISOTROPY = ['0', '2', '4', '8', '16']
+
+# Keyboard rows: (PS4 button, action in DW8XL).
+KEY_ROWS = [
+    ('square', '□ 普通攻击'), ('triangle', '△ 蓄力攻击'), ('circle', '○ 无双乱舞 / 确认'),
+    ('cross', '✕ 跳跃 / 返回'), ('l1', 'L1 防御 / 视角'), ('r1', 'R1 切换武器'), ('l2', 'L2 呼唤战马'),
+    ('r2', 'R2 切换地图'), ('r3', 'R3 觉醒 (Rage)'), ('l3', 'L3'), ('options', 'OPTIONS 信息 / 跳过'),
+    ('touchpad_left', '触摸板 暂停菜单'), ('touchpad_right', '触摸板(右)'),
+    ('move_up', '移动 前'), ('move_down', '移动 后'), ('move_left', '移动 左'), ('move_right', '移动 右'),
+    ('look_up', '镜头 上'), ('look_down', '镜头 下'), ('look_left', '镜头 左'), ('look_right', '镜头 右'),
+    ('up', '十字键 上 (护卫指令)'), ('down', '十字键 下'), ('left', '十字键 左'), ('right', '十字键 右'),
+]
+# Controller rows: PS4 buttons the pad map can move (sticks and the analog L2/R2 stay as they are).
+PAD_ROWS = [('cross', '✕ 跳跃 / 返回'), ('circle', '○ 无双 / 确认'), ('square', '□ 普通攻击'),
+            ('triangle', '△ 蓄力攻击'), ('l1', 'L1 防御'), ('r1', 'R1 切换武器'), ('l3', 'L3'),
+            ('r3', 'R3 觉醒'), ('options', 'OPTIONS'), ('touchpad_right', '触摸板(右)')]
+PAD_BUTTONS = [('a', 'A'), ('b', 'B'), ('x', 'X'), ('y', 'Y'), ('leftshoulder', 'LB'),
+               ('rightshoulder', 'RB'), ('leftstick', '按下左摇杆 LS'), ('rightstick', '按下右摇杆 RS'),
+               ('start', 'Start / Menu'), ('back', 'Back / View'), ('touchpad', '触摸板'), ('None', '（不使用）')]
+PAD_SDL_DEFAULT = {'cross': 'a', 'circle': 'b', 'square': 'x', 'triangle': 'y', 'l1': 'leftshoulder',
+                   'r1': 'rightshoulder', 'l3': 'leftstick', 'r3': 'rightstick', 'options': 'start',
+                   'touchpad_right': 'back'}
+PAD_PRESETS = {'xbox': {'cross': 'b', 'circle': 'a'}, 'ps': {}}
+# Tk keysyms that differ from SDL key names; letters are upper-cased, other names kept.
+TK_TO_SDL = {'space': 'Space', 'BackSpace': 'Backspace', 'Shift_L': 'Left Shift', 'Shift_R': 'Right Shift',
+             'Control_L': 'Left Ctrl', 'Control_R': 'Right Ctrl', 'comma': 'Comma', 'period': '.',
+             'slash': '/', 'semicolon': ';', 'apostrophe': "'", 'bracketleft': '[', 'bracketright': ']',
+             'backslash': '\\', 'minus': '-', 'equal': 'Equals', 'grave': '`', 'Prior': 'PageUp',
+             'Next': 'PageDown', 'Caps_Lock': 'CapsLock', 'KP_Enter': 'Keypad Enter',
+             'KP_Add': 'Keypad +', 'KP_Subtract': 'Keypad -', 'KP_Multiply': 'Keypad *',
+             'KP_Divide': 'Keypad /', 'KP_Decimal': 'Keypad .'}
+RESERVED = {'Insert', 'Alt_L', 'Alt_R', 'F11', 'F12', 'Win_L', 'Win_R', 'Super_L', 'Super_R'}
+
+
+def sdl_key(keysym):
+    if keysym in RESERVED:
+        return None
+    if keysym in TK_TO_SDL:
+        return TK_TO_SDL[keysym]
+    if keysym.startswith('KP_') and keysym[3:].isdigit():
+        return 'Keypad ' + keysym[3:]
+    return keysym.upper() if len(keysym) == 1 else keysym
+
+
+def load_config():
+    try:
+        data = json.loads(CONFIG.read_text(encoding='utf-8'))
+    except (OSError, ValueError):
+        data = {}
+    config = {**DEFAULTS, **data}
+    config['keys'] = {**game_profiles.DW8XL_KEYS, **data.get('keys', {})}
+    if data.get('pad_layout') == 'xbox' and 'pad' not in data:          # older launcher.json
+        config['pad'] = dict(PAD_PRESETS['xbox'])
+    return config
+
+
+def read_ini():
+    values = {}
+    try:
+        for line in INI.read_text(encoding='utf-8').splitlines():
+            if '=' in line and not line.lstrip().startswith('#'):
+                key, value = line.split('=', 1)
+                values[key.strip()] = value.strip()
+    except OSError:
+        pass
+    return values
+
+
+def write_ini(changes):
+    try:
+        lines = INI.read_text(encoding='utf-8').splitlines()
+    except OSError:
+        lines = ['# DW8XL Port settings (also edited by the in-game menu: Insert / LT + right stick)']
+    done = set()
+    for i, line in enumerate(lines):
+        key = line.split('=', 1)[0].strip() if '=' in line and not line.lstrip().startswith('#') else None
+        if key in changes:
+            lines[i] = f'{key}={changes[key]}'
+            done.add(key)
+    lines += [f'{k}={v}' for k, v in changes.items() if k not in done]
+    INI.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+
+
+def game_info(folder):
+    folder = Path(folder)
+    if not (folder / 'eboot.bin').is_file():
+        raise ValueError('该文件夹里没有 eboot.bin')
+    sfo_path = folder / 'sce_sys' / 'param.sfo'
+    if not sfo_path.is_file():
+        raise ValueError('该文件夹里没有 sce_sys/param.sfo')
+    from prepare import sfo
+    values = sfo(sfo_path.read_bytes())
+    return values.get('TITLE_ID', '?'), values.get('TITLE', '?'), values.get('APP_VER', '')
+
+
+def find_runtime_exe():
+    for path in (RUNTIME / 'bin' / 'dw8xl-runtime.exe', RUNTIME / 'out' / 'dw8xl-runtime.exe'):
+        if path.is_file():
+            return path
+    return None
+
+
+def game_command():
+    if FROZEN:
+        return [sys.executable, '--run']
+    exe = Path(sys.executable)
+    if exe.name.lower() == 'pythonw.exe' and (exe.parent / 'python.exe').is_file():
+        exe = exe.parent / 'python.exe'
+    return [str(exe), str(RUNTIME / 'run.py')]
+
+
+def open_path(path):
+    os.startfile(path) if os.name == 'nt' else subprocess.Popen(['xdg-open', str(path)])
+
+
+class Launcher(tk.Tk):
+    def __init__(self):
+        super().__init__()
+        self.title(f'{TITLE} — Dynasty Warriors 8: Xtreme Legends')
+        self.resizable(False, False)
+        for icon in (RUNTIME / 'launcher' / 'dw8xl.ico', APP / 'dw8xl.ico'):
+            if icon.is_file():
+                try:
+                    self.iconbitmap(default=str(icon))
+                except tk.TclError:
+                    pass
+                break
+        self.cfg = load_config()
+        ini = {**INI_DEFAULTS, **{k: v for k, v in read_ini().items() if k in INI_DEFAULTS}}
+        self.events = queue.Queue()
+        self.busy = False
+        self.v = {
+            'game_dir': tk.StringVar(value=self.cfg['game_dir']),
+            'update_dir': tk.StringVar(value=self.cfg['update_dir']),
+            'use_update': tk.BooleanVar(value=bool(self.cfg['use_update'])),
+            'display': tk.StringVar(value=dict(DISPLAY_MODES).get(ini['display_mode'], '窗口')),
+            'vsync': tk.BooleanVar(value=bool(self.cfg['vsync'])),
+            'show_fps': tk.BooleanVar(value=ini['show_fps'] == '1'),
+            'gamma': tk.DoubleVar(value=float(self.cfg['gamma'])),
+            'anisotropy': tk.StringVar(value=ini['anisotropy'] if ini['anisotropy'] in ANISOTROPY else '16'),
+            'fxaa': tk.BooleanVar(value=ini['fxaa'] == '1'),
+            'temporal_aa': tk.StringVar(value=dict(TEMPORAL_AA).get(ini['temporal_aa'], '关')),
+            'frame_gen': tk.BooleanVar(value=ini['frame_generation'] == '1'),
+            'object_motion': tk.BooleanVar(value=ini['object_motion'] == '1'),
+            'rcas': tk.BooleanVar(value=ini['rcas'] == '1'),
+            'rcas_strength': tk.IntVar(value=int(ini['rcas_strength'] or 75)),
+            'vibration': tk.IntVar(value=int(ini['vibration'] or 100)),
+            'mouse_lock': tk.BooleanVar(value=ini['mouse_lock'] == '1'),
+            'perf_stats': tk.BooleanVar(value=bool(self.cfg['perf_stats'])),
+            'diagnostics': tk.BooleanVar(value=bool(self.cfg['diagnostics'])),
+            'status': tk.StringVar(), 'game_status': tk.StringVar(), 'task': tk.StringVar(value='就绪'),
+        }
+        self.key_vars = {b: tk.StringVar(value=self.cfg['keys'].get(b, '')) for b, _ in KEY_ROWS}
+        pad_names = dict(PAD_BUTTONS)
+        self.pad_vars = {b: tk.StringVar(value=pad_names[self.cfg['pad'].get(b, PAD_SDL_DEFAULT[b])])
+                         for b, _ in PAD_ROWS}
+        self.build_ui()
+        self.check_game()
+        self.refresh_build_status()
+        self.after(100, self.pump)
+
+    # ---------------------------------------------------------------- layout
+    def build_ui(self):
+        root = ttk.Frame(self, padding=10)
+        root.grid(sticky='nsew')
+        self.tabs = ttk.Notebook(root)
+        self.tabs.grid(row=0, column=0, columnspan=3, sticky='nsew')
+        self.page_game(self.add_tab('游戏'))
+        self.page_display(self.add_tab('显示与画质'))
+        self.page_keys(self.add_tab('键盘键位'))
+        self.page_pad(self.add_tab('手柄'))
+        self.page_build(self.add_tab('编译运行时'))
+        self.page_advanced(self.add_tab('高级'))
+        ttk.Label(root, textvariable=self.v['task'], foreground='#555').grid(row=1, column=0, sticky='w', pady=(8, 0))
+        ttk.Button(root, text='保存设置', command=self.save).grid(row=1, column=1, sticky='e', pady=(8, 0), padx=6)
+        self.play_button = ttk.Button(root, text='▶ 开始游戏', command=self.play)
+        self.play_button.grid(row=1, column=2, sticky='e', pady=(8, 0))
+        root.columnconfigure(0, weight=1)
+
+    def add_tab(self, name):
+        frame = ttk.Frame(self.tabs, padding=12)
+        self.tabs.add(frame, text=name)
+        return frame
+
+    @staticmethod
+    def row(parent, row, label, widget, width=18):
+        ttk.Label(parent, text=label, width=width).grid(row=row, column=0, sticky='w', pady=3)
+        widget.grid(row=row, column=1, sticky='w', pady=3)
+
+    def note(self, parent, row, text):
+        ttk.Label(parent, text=text, foreground='#666', justify='left', wraplength=560).grid(
+            row=row, column=0, columnspan=4, sticky='w', pady=(8, 0))
+
+    def page_game(self, page):
+        box = ttk.LabelFrame(page, text='游戏目录（已解包的游戏，含 eboot.bin）', padding=8)
+        box.grid(row=0, column=0, sticky='ew')
+        ttk.Entry(box, textvariable=self.v['game_dir'], width=62).grid(row=0, column=0)
+        ttk.Button(box, text='浏览…', command=lambda: self.pick_dir('game_dir', self.check_game)).grid(row=0, column=1, padx=4)
+        ttk.Label(box, textvariable=self.v['game_status'], foreground='#555').grid(row=1, column=0, columnspan=2, sticky='w')
+        upd = ttk.LabelFrame(page, text='更新补丁目录（可选，实验性）', padding=8)
+        upd.grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        ttk.Entry(upd, textvariable=self.v['update_dir'], width=62).grid(row=0, column=0)
+        ttk.Button(upd, text='浏览…', command=lambda: self.pick_dir('update_dir')).grid(row=0, column=1, padx=4)
+        ttk.Checkbutton(upd, variable=self.v['use_update'], text='启动时叠加更新补丁（未充分测试；默认只用本体 1.00）').grid(
+            row=1, column=0, columnspan=2, sticky='w')
+        pkg = ttk.LabelFrame(page, text='准备游戏：从自己的 PKG 解包', padding=8)
+        pkg.grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        pkg_buttons = ttk.Frame(pkg)
+        pkg_buttons.grid(row=0, column=0, sticky='w')
+        ttk.Button(pkg_buttons, text='解包本体 PKG…', command=lambda: self.unpack_pkg('game_dir')).pack(side='left')
+        ttk.Button(pkg_buttons, text='解包更新补丁 PKG…', command=lambda: self.unpack_pkg('update_dir')).pack(side='left', padx=6)
+        self.pkg_bar = ttk.Progressbar(pkg, length=560, mode='determinate')
+        self.pkg_bar.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        self.note(pkg, 2, '只支持从你自己的主机导出的 fake PKG（fPKG）；零售加密 PKG 需要主机密钥，不支持。'
+                          '本项目不提供任何游戏文件。解包可中断，再次运行会继续。')
+        buttons = ttk.Frame(page)
+        buttons.grid(row=3, column=0, sticky='w', pady=(10, 0))
+        ttk.Button(buttons, text='打开存档文件夹', command=self.open_saves).pack(side='left')
+        ttk.Button(buttons, text='查看日志', command=self.open_log).pack(side='left', padx=6)
+
+    def page_display(self, page):
+        self.row(page, 0, '显示模式', ttk.Combobox(page, textvariable=self.v['display'], state='readonly', width=20,
+                                               values=[n for _, n in DISPLAY_MODES]))
+        self.row(page, 1, '垂直同步', ttk.Checkbutton(page, variable=self.v['vsync'], text='防止画面撕裂（略增输入延迟）'))
+        self.row(page, 2, '帧率显示', ttk.Checkbutton(page, variable=self.v['show_fps'], text='在画面角落显示 FPS'))
+        gamma = ttk.Frame(page)
+        value = ttk.Label(gamma, width=5)
+        def show(_=None):
+            value.config(text=f'{self.v["gamma"].get():.2f}')
+        ttk.Scale(gamma, from_=0.5, to=2.0, variable=self.v['gamma'], length=240, command=show).pack(side='left')
+        value.pack(side='left', padx=6)
+        ttk.Button(gamma, text='重置', width=5, command=lambda: (self.v['gamma'].set(1.0), show())).pack(side='left')
+        show()
+        self.row(page, 3, '亮度（1.00 = 原样）', gamma)
+        self.row(page, 4, '各向异性过滤', ttk.Combobox(page, textvariable=self.v['anisotropy'], state='readonly',
+                                                 width=6, values=ANISOTROPY))
+        aa = ttk.Frame(page)
+        ttk.Label(aa, text='时间抗锯齿').pack(side='left')
+        ttk.Combobox(aa, textvariable=self.v['temporal_aa'], state='readonly', width=16,
+                     values=[n for _, n in TEMPORAL_AA]).pack(side='left', padx=(4, 0))
+        ttk.Checkbutton(aa, variable=self.v['fxaa'], text='FXAA（配合 FSR 3 / DLSS 可再平滑光效边缘，略微变软）').pack(side='left', padx=12)
+        self.row(page, 5, '抗锯齿', aa)
+        sharpen = ttk.Frame(page)
+        ttk.Checkbutton(sharpen, variable=self.v['rcas'], text='FSR RCAS 锐化，强度').pack(side='left')
+        ttk.Scale(sharpen, from_=0, to=100, variable=self.v['rcas_strength'], length=160).pack(side='left', padx=6)
+        self.row(page, 6, '锐化', sharpen)
+        self.row(page, 7, '帧生成', ttk.Checkbutton(
+            page, variable=self.v['frame_gen'],
+            text='FSR 3 帧生成（实验性）：在两帧之间插入一帧，需要开启时间抗锯齿、120Hz 以上显示器，并使用全屏或无边框全屏'))
+        self.row(page, 8, '人物运动矢量', ttk.Checkbutton(
+            page, variable=self.v['object_motion'],
+            text='告诉 FSR 3 / DLSS 每个人物怎么移动（减少人群中的闪烁和拖影）；画面异常时可关闭'))
+        self.note(page, 9, '游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
+                           'Alt+F4 直接退出。')
+
+    def page_keys(self, page):
+        self.capture = None
+        grid = ttk.Frame(page)
+        grid.grid(row=0, column=0, sticky='nw')
+        half = (len(KEY_ROWS) + 1) // 2
+        for i, (button, label) in enumerate(KEY_ROWS):
+            col, r = (0, i) if i < half else (3, i - half)
+            ttk.Label(grid, text=label, width=20).grid(row=r, column=col, sticky='w', pady=1)
+            b = ttk.Button(grid, textvariable=self.key_vars[button], width=16,
+                           command=lambda btn=button: self.start_capture(btn, False))
+            b.grid(row=r, column=col + 1, sticky='w', pady=1, padx=(0, 16))
+            b.bind('<Control-Button-1>', lambda _e, btn=button: self.start_capture(btn, True) or 'break')
+            b.bind('<Button-3>', lambda _e, btn=button: self.key_vars[btn].set(''))
+        bar = ttk.Frame(page)
+        bar.grid(row=1, column=0, sticky='w', pady=(8, 0))
+        ttk.Button(bar, text='恢复官方 PC 版键位', command=self.reset_keys).pack(side='left')
+        self.capture_label = ttk.Label(bar, foreground='#b00')
+        self.capture_label.pack(side='left', padx=10)
+        self.note(page, 2, '点击按钮后按下新按键即替换；Ctrl+点击：追加一个备用键（如 L|Return）；右键：清空。'
+                           '默认值参考 KOEI TECMO 官方 PC 版（DW8XL Complete Edition）说明书的键盘设置。'
+                           'Insert、Alt、F11、F12 为保留键。')
+        self.bind_all('<KeyPress>', self.on_key, add='+')
+
+    def page_pad(self, page):
+        ttk.Label(page, text='预设：').grid(row=0, column=0, sticky='w')
+        presets = ttk.Frame(page)
+        presets.grid(row=0, column=1, columnspan=3, sticky='w')
+        ttk.Button(presets, text='Xbox 习惯（A 确认 / B 返回）', command=lambda: self.pad_preset('xbox')).pack(side='left')
+        ttk.Button(presets, text='PS4 港版原样（B=○ 确认 / A=✕ 返回）', command=lambda: self.pad_preset('ps')).pack(side='left', padx=6)
+        names = [n for _, n in PAD_BUTTONS]
+        for i, (button, label) in enumerate(PAD_ROWS):
+            ttk.Label(page, text=label, width=18).grid(row=1 + i, column=0, sticky='w', pady=2)
+            ttk.Combobox(page, textvariable=self.pad_vars[button], values=names, state='readonly', width=18).grid(
+                row=1 + i, column=1, sticky='w', pady=2)
+        self.row(page, 12, '震动强度', ttk.Scale(page, from_=0, to=100, variable=self.v['vibration'], length=220))
+        self.row(page, 13, '鼠标', ttk.Checkbutton(page, variable=self.v['mouse_lock'], text='把鼠标锁在游戏窗口内'))
+        self.note(page, 14, '摇杆、十字键以及模拟扳机 LT/RT（= L2 呼唤战马 / R2 地图）保持原位。')
+
+    def page_build(self, page):
+        ttk.Label(page, textvariable=self.v['status'], justify='left').grid(row=0, column=0, columnspan=3, sticky='w')
+        buttons = ttk.Frame(page)
+        buttons.grid(row=1, column=0, columnspan=3, sticky='w', pady=6)
+        self.build_button = ttk.Button(buttons, text='编译并安装运行时', command=self.build_runtime)
+        self.build_button.pack(side='left')
+        ttk.Button(buttons, text='删除工具链（释放空间）', command=self.remove_toolchain).pack(side='left', padx=6)
+        self.build_bar = ttk.Progressbar(page, length=600, mode='indeterminate')
+        self.build_bar.grid(row=2, column=0, columnspan=3, sticky='ew')
+        self.build_log = scrolledtext.ScrolledText(page, width=86, height=14, font=('Consolas', 8), state='disabled')
+        self.build_log.grid(row=3, column=0, columnspan=3, sticky='ew', pady=(6, 0))
+        self.note(page, 4, '首次编译会自动下载便携版 MSYS2 编译工具链（约 1.5 GB，放在 UserData\\toolchain，'
+                           '不会安装到系统），然后用随附的源代码编译 dw8xl-runtime.exe 并安装到 Runtime\\bin。')
+
+    def page_advanced(self, page):
+        self.row(page, 0, '性能统计', ttk.Checkbutton(page, variable=self.v['perf_stats'],
+                                                  text='每 10 秒把帧率、帧时间和 GPU 耗时写入日志'), width=14)
+        self.row(page, 1, '诊断模式', ttk.Checkbutton(page, variable=self.v['diagnostics'],
+                                                  text='F11 抓帧到 UserData\\user\\captures，并转储渲染目标（很慢）'), width=14)
+        links = ttk.Frame(page)
+        links.grid(row=2, column=0, columnspan=2, sticky='w', pady=8)
+        ttk.Button(links, text='打开数据文件夹', command=lambda: open_path(DATA)).pack(side='left')
+        ttk.Button(links, text='清除着色器缓存', command=self.clear_shader_cache).pack(side='left', padx=6)
+        for name in ('LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md'):
+            path = next((p for p in (APP / name, RUNTIME / name) if p.is_file()), None)
+            if path:
+                ttk.Button(links, text=name, command=lambda p=path: open_path(p)).pack(side='left', padx=2)
+        self.note(page, 3, f'{TITLE}：非官方的 PS4 版《真三国无双7 猛将传》PC 运行时，GNU GPL v2。'
+                           '不包含任何游戏文件。基于 SanctuaryPort 与 shadPS4（见 NOTICE.md）。')
+
+    # ---------------------------------------------------------------- helpers
+    def pick_dir(self, key, after=None):
+        folder = filedialog.askdirectory(initialdir=self.v[key].get() or str(DATA))
+        if folder:
+            self.v[key].set(str(Path(folder)))
+            if after:
+                after()
+
+    def check_game(self):
+        folder = self.v['game_dir'].get().strip()
+        if not folder:
+            self.v['game_status'].set('请选择游戏目录，或在下方用自己的 PKG 准备游戏。')
+            return False
+        try:
+            title_id, title, version = game_info(folder)
+        except (ValueError, OSError) as error:
+            self.v['game_status'].set(f'无效：{error}')
+            return False
+        note = '' if title_id in TITLE_IDS else '  （未测试的版本，可能无法运行）'
+        self.v['game_status'].set(f'{title}  [{title_id} {version}]{note}')
+        return True
+
+    def start_capture(self, button, append):
+        self.capture = (button, append)
+        what = '追加的备用键' if append else '新按键'
+        self.capture_label.config(text=f'请按下「{dict(KEY_ROWS)[button]}」的{what}…')
+
+    def on_key(self, event):
+        if not self.capture:
+            return
+        button, append = self.capture
+        if append and event.keysym in ('Control_L', 'Control_R'):
+            return 'break'                      # still holding Ctrl from the click
+        name = sdl_key(event.keysym)
+        if not name:
+            self.capture_label.config(text=f'{event.keysym} 是保留键，请换一个')
+            return
+        current = [k for k in self.key_vars[button].get().split('|') if k]
+        self.key_vars[button].set('|'.join(current + [name]) if append and name not in current else name)
+        self.capture = None
+        self.capture_label.config(text='')
+        return 'break'
+
+    def reset_keys(self):
+        for button, var in self.key_vars.items():
+            var.set(game_profiles.DW8XL_KEYS.get(button, ''))
+
+    def pad_preset(self, preset):
+        names = dict(PAD_BUTTONS)
+        mapping = {**PAD_SDL_DEFAULT, **PAD_PRESETS[preset]}
+        for button, var in self.pad_vars.items():
+            var.set(names[mapping[button]])
+
+    def set_task(self, text):
+        self.events.put(('task', text))
+
+    def log_build(self, line):
+        self.events.put(('log', line))
+
+    def pump(self):
+        try:
+            while True:
+                kind, value = self.events.get_nowait()
+                if kind == 'task':
+                    self.v['task'].set(value)
+                elif kind == 'log':
+                    self.build_log.config(state='normal')
+                    self.build_log.insert('end', value + '\n')
+                    lines = int(self.build_log.index('end-1c').split('.')[0])
+                    if lines > 3000:
+                        self.build_log.delete('1.0', f'{lines - 3000}.0')
+                    self.build_log.see('end')
+                    self.build_log.config(state='disabled')
+                elif kind == 'pkg':
+                    self.pkg_bar['value'] = value
+                elif kind == 'call':
+                    value()
+        except queue.Empty:
+            pass
+        self.after(100, self.pump)
+
+    def run_task(self, work, done):
+        """Runs work() on a thread; done(error or None) on the UI thread."""
+        if self.busy:
+            messagebox.showinfo(TITLE, '另一个任务正在进行。')
+            return
+        self.busy = True
+
+        def worker():
+            error = None
+            try:
+                work()
+            except Exception as e:  # reported to the user
+                error = e
+                self.log_build(traceback.format_exc())
+            self.events.put(('call', lambda: (setattr(self, 'busy', False), done(error))))
+        threading.Thread(target=worker, daemon=True).start()
+
+    # ---------------------------------------------------------------- PKG
+    def unpack_pkg(self, key):
+        pkg = filedialog.askopenfilename(title='选择你自己的 PKG', filetypes=[('PS4 PKG', '*.pkg'), ('所有文件', '*.*')])
+        if not pkg:
+            return
+        import pkg_extract
+        try:
+            info = pkg_extract.Pkg(pkg)
+            title_id = (info.content_id.split('-')[1][:9] if getattr(info, 'content_id', '') else '')
+        except Exception as error:
+            messagebox.showerror(TITLE, f'无法读取 PKG：{error}')
+            return
+        default = APP / ('GameData' if key == 'game_dir' else 'UpdateData')
+        target = filedialog.askdirectory(title='选择解包到的文件夹（建议空文件夹）', initialdir=str(APP))
+        target = Path(target) if target else default
+        if not messagebox.askokcancel(TITLE, f'把\n{pkg}\n解包到\n{target}\n？{" (" + title_id + ")" if title_id else ""}'):
+            return
+        start = time.time()
+
+        def progress(done, total, rate):
+            self.events.put(('pkg', done * 100 / total if total else 0))
+            self.set_task(f'解包中 {done / 2**30:.1f} / {total / 2**30:.1f} GB，{rate:.0f} MB/s')
+
+        def work():
+            pkg_extract.extract(info, str(target), progress=progress)
+
+        def done(error):
+            if error:
+                messagebox.showerror(TITLE, f'解包失败：{error}')
+                self.set_task('解包失败')
+                return
+            self.v[key].set(str(target))
+            self.events.put(('pkg', 100))
+            self.set_task(f'解包完成（{(time.time() - start) / 60:.1f} 分钟）')
+            self.check_game()
+            self.save()
+        self.run_task(work, done)
+
+    # ---------------------------------------------------------------- build
+    def source_dir(self):
+        """Where to build: the bundled source (release) or this source tree."""
+        if SOURCE_ZIP.is_file():
+            return BUILD_DIR
+        if (RUNTIME / 'build.sh').is_file():
+            return RUNTIME
+        return None
+
+    def refresh_build_status(self):
+        import toolchain
+        exe = find_runtime_exe()
+        tc = toolchain.Toolchain(TOOLCHAIN)
+        lines = [f'运行时：{exe if exe else "未安装"}',
+                 f'工具链：{"已就绪 " + str(TOOLCHAIN) if tc.ready() else "未下载（编译时自动下载）"}',
+                 f'源代码：{SOURCE_ZIP if SOURCE_ZIP.is_file() else (RUNTIME if self.source_dir() else "未找到")}']
+        self.v['status'].set('\n'.join(lines))
+
+    def build_runtime(self):
+        import runtime_install
+        import toolchain
+        source = self.source_dir()
+        if not source:
+            messagebox.showerror(TITLE, '找不到源代码（Source\\dw8xl-source.zip）。')
+            return
+        if not messagebox.askokcancel(TITLE, '将下载编译工具链（首次约 1.5 GB）并从源代码编译运行时，'
+                                             '首次需要 15–40 分钟。继续？'):
+            return
+        tc = toolchain.Toolchain(TOOLCHAIN)
+        self.build_bar.start(12)
+        self.build_button.config(state='disabled')
+
+        def work():
+            if not tc.ready():
+                tc.install(self.log_build, self.set_task)
+            if source == BUILD_DIR:
+                self.set_task('解压源代码 …')
+                toolchain.unpack_source(SOURCE_ZIP, BUILD_DIR, self.log_build)
+            exe = toolchain.build(tc, source, self.log_build, self.set_task)
+            self.set_task('安装运行时 …')
+            count, packages, _ = runtime_install.install_runtime(exe, RUNTIME, tc.clang_bin)
+            self.log_build(f'Installed {RUNTIME / "bin" / "dw8xl-runtime.exe"} with {count} DLLs '
+                           f'({packages} MSYS2 packages, licenses in Runtime\\licenses)')
+
+        def done(error):
+            self.build_bar.stop()
+            self.build_button.config(state='normal')
+            self.refresh_build_status()
+            if error:
+                self.set_task('编译失败，见下方日志')
+                messagebox.showerror(TITLE, f'编译失败：{error}')
+            else:
+                self.set_task('运行时已编译并安装')
+                messagebox.showinfo(TITLE, '运行时已编译并安装。')
+        self.run_task(work, done)
+
+    def remove_toolchain(self):
+        if not TOOLCHAIN.parent.exists():
+            messagebox.showinfo(TITLE, '没有已下载的工具链。')
+            return
+        if messagebox.askokcancel(TITLE, f'删除 {TOOLCHAIN.parent} 和编译缓存？（之后编译需要重新下载）'):
+            import shutil
+            shutil.rmtree(TOOLCHAIN.parent, ignore_errors=True)
+            shutil.rmtree(BUILD_DIR.parent, ignore_errors=True)
+            self.refresh_build_status()
+
+    # ---------------------------------------------------------------- settings & play
+    def save(self):
+        DATA.mkdir(parents=True, exist_ok=True)
+        pad_codes = {n: c for c, n in PAD_BUTTONS}
+        pad = {b: pad_codes[v.get()] for b, v in self.pad_vars.items() if pad_codes[v.get()] != PAD_SDL_DEFAULT[b]}
+        self.cfg.update(game_dir=self.v['game_dir'].get().strip(), update_dir=self.v['update_dir'].get().strip(),
+                        use_update=self.v['use_update'].get(), gamma=round(self.v['gamma'].get(), 2),
+                        vsync=self.v['vsync'].get(), keys={b: v.get() for b, v in self.key_vars.items()},
+                        pad=pad, perf_stats=self.v['perf_stats'].get(), diagnostics=self.v['diagnostics'].get())
+        self.cfg.pop('pad_layout', None)
+        CONFIG.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding='utf-8')
+        temporal_aa = {n: k for k, n in TEMPORAL_AA}.get(self.v['temporal_aa'].get(), 'off')
+        write_ini({'display_mode': {n: k for k, n in DISPLAY_MODES}.get(self.v['display'].get(), 'windowed'),
+                   'anisotropy': self.v['anisotropy'].get(), 'fxaa': int(self.v['fxaa'].get()),
+                   'rcas': int(self.v['rcas'].get()), 'rcas_strength': int(self.v['rcas_strength'].get()),
+                   'show_fps': int(self.v['show_fps'].get()), 'vibration': int(self.v['vibration'].get()),
+                   'mouse_lock': int(self.v['mouse_lock'].get()),
+                   'temporal_aa': temporal_aa,
+                   'frame_generation': int(self.v['frame_gen'].get() and temporal_aa != 'off'),
+                   'object_motion': int(self.v['object_motion'].get())})
+        self.v['task'].set('设置已保存')
+
+    def environment(self):
+        env = {k: v for k, v in os.environ.items() if not k.startswith('SANCTUARY_')}
+        exe = find_runtime_exe()
+        env.update(SANCTUARY_GAME_DIR=str(Path(self.cfg['game_dir']).resolve()),
+                   SANCTUARY_DATA_DIR=str(DATA.resolve()), SANCTUARY_PROBE=str(exe),
+                   SANCTUARY_GAMMA=f'{float(self.cfg["gamma"]):.2f}',
+                   SANCTUARY_VSYNC='1' if self.cfg['vsync'] else '0',
+                   SANCTUARY_KEY_MAP=game_profiles.key_map_spec(self.cfg['keys']),
+                   PYTHONIOENCODING='utf-8')
+        if self.cfg['pad']:
+            env['SANCTUARY_PAD_MAP'] = ','.join(f'{b}={c}' for b, c in self.cfg['pad'].items())
+        if self.cfg['use_update'] and self.cfg['update_dir']:
+            env['SANCTUARY_PATCH_DIR'] = str(Path(self.cfg['update_dir']).resolve())
+        if self.cfg['perf_stats']:
+            env.update(SANCTUARY_FRAME_STATS='1', SANCTUARY_PERF_DIAG='1', SANCTUARY_GPU_PROFILE='1')
+        if self.cfg['diagnostics']:
+            env.update(SANCTUARY_FRAME_CAPTURE_KEY='1', SANCTUARY_CAPTURE_BYTES='1024',
+                       SANCTUARY_CAPTURE_DISPLAY_PASSES='4', SANCTUARY_CAPTURE_BY_FLIP='1', SANCTUARY_DIAG_IMAGES='1',
+                       SANCTUARY_DIAG_DIR=str(DATA / 'user' / 'diag'),
+                       SANCTUARY_DUMP_DIR=str(DATA / 'user' / 'fsr_dump'), SANCTUARY_DUMP_FRAMES='2',
+                       SANCTUARY_CAPTURE_DRAWS='4000')
+        return env
+
+    def play(self):
+        if not self.check_game():
+            self.tabs.select(0)
+            messagebox.showerror(TITLE, '请先选择有效的游戏目录（含 eboot.bin 和 sce_sys/param.sfo）。')
+            return
+        if not find_runtime_exe():
+            self.tabs.select(4)
+            messagebox.showerror(TITLE, '还没有运行时程序（dw8xl-runtime.exe），请先在「编译运行时」页编译。')
+            return
+        self.save()
+        log = open(LOG, 'w', encoding='utf-8', errors='replace')
+        try:
+            process = subprocess.Popen(game_command(), cwd=str(RUNTIME), env=self.environment(),
+                                       stdin=subprocess.DEVNULL, stdout=log, stderr=subprocess.STDOUT,
+                                       creationflags=NO_WINDOW)
+        except OSError as error:
+            log.close()
+            messagebox.showerror(TITLE, str(error))
+            return
+        self.play_button.config(state='disabled')
+        self.withdraw()
+
+        def wait():
+            code = process.wait()
+            log.close()
+            self.events.put(('call', lambda: self.game_ended(code)))
+        threading.Thread(target=wait, daemon=True).start()
+
+    def game_ended(self, code):
+        self.deiconify()
+        self.play_button.config(state='normal')
+        if code and messagebox.askyesno(TITLE, f'游戏异常退出（代码 {code}）。是否打开日志？'):
+            self.open_log()
+
+    def open_saves(self):
+        folder = DATA / 'user' / 'savedata'
+        folder.mkdir(parents=True, exist_ok=True)
+        open_path(folder)
+
+    def open_log(self):
+        if LOG.is_file():
+            open_path(LOG)
+        else:
+            messagebox.showinfo(TITLE, '还没有日志。')
+
+    def clear_shader_cache(self):
+        import shutil
+        cache = DATA / 'user' / 'cache'
+        if cache.exists() and messagebox.askokcancel(TITLE, '清除着色器缓存？下次进入游戏会重新编译着色器（短暂卡顿）。'):
+            shutil.rmtree(cache, ignore_errors=True)
+            self.v['task'].set('着色器缓存已清除')
+
+
+if __name__ == '__main__':
+    Launcher().mainloop()
