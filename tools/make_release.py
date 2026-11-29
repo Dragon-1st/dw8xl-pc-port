@@ -7,7 +7,7 @@
   Source/dw8xl-source.zip   the complete source of this release (git archive HEAD): the launcher's
                             "Build runtime" page compiles it, and it is the GPL's corresponding source
   UserData/                 saves, settings, logs, toolchain (created on first start; never overwritten)
-  LICENSE.txt, NOTICE.md, THIRD_PARTY_NOTICES.md, README.md
+  LICENSE.txt, NOTICE.md, THIRD_PARTY_NOTICES.md, README.md, README.zh-CN.md
 
 --python: a Python with PyInstaller, cryptography and Pillow (default: out/pyenv, made with
   python -m venv out/pyenv && out/pyenv/Scripts/pip install pyinstaller cryptography pillow).
@@ -29,7 +29,7 @@ import runtime_install  # noqa: E402
 
 CLANG = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
 DOCS = {'LICENSE': 'LICENSE.txt', 'NOTICE.md': 'NOTICE.md', 'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md',
-        'README.md': 'README.md'}
+        'README.md': 'README.md', 'README.zh-CN.md': 'README.zh-CN.md'}
 # Packages the game scripts use that PyInstaller cannot see (they run from Runtime/, outside the exe).
 EXTRA_PACKAGES = ['cryptography', 'PIL']
 
