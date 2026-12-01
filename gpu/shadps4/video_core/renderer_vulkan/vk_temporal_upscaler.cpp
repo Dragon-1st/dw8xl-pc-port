@@ -1715,17 +1715,9 @@ void TemporalUpscaler::Run() {
                 vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                 vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
 
-    const bool has_reactive = mask_ready || RecordReactive(input_color_view);
-
-    // DW8XL: glows far above white anti-alias in a tonemapped space (upscale_tonemap.comp),
-    // undone by the merge pass. In place: the merge overwrites the scene's RGB anyway.
-    static const bool tonemap_off = [] {
-        const char* v = std::getenv("SANCTUARY_UPSCALE_TONEMAP");
-        return v && v[0] == '0';
-    }();
-    const bool tonemapped = Dw8Layout() && !tonemap_off && !reduced && !ten_bit &&
-                            SanctuarySettings::Get().upscaler != SanctuarySettings::UpscalerTaa;
-    if (tonemapped) {
+    // upscale_tonemap.comp in place on the scene: mode 0 only replaces NaN and infinite values,
+    // mode 1 also tonemaps.
+    const auto scene_pass = [&](u32 mode) {
         own_barrier(input_color, vk::ImageLayout::eGeneral, all, rw, vk::ImageLayout::eGeneral,
                     vk::PipelineStageFlagBits2::eComputeShader, rw);
         const vk::DescriptorImageInfo scene_info{.imageView = input_color_view,
@@ -1737,10 +1729,32 @@ void TemporalUpscaler::Run() {
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eCompute, *tonemap_pipeline);
         cmdbuf.pushDescriptorSetKHR(vk::PipelineBindPoint::eCompute, *tonemap_pipeline_layout, 0,
                                     write);
+        cmdbuf.pushConstants(*tonemap_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
+                             sizeof(mode), &mode);
         cmdbuf.dispatch((w + 7) / 8, (h + 7) / 8, 1);
         own_barrier(input_color, vk::ImageLayout::eGeneral,
                     vk::PipelineStageFlagBits2::eComputeShader, vk::AccessFlagBits2::eShaderWrite,
                     vk::ImageLayout::eGeneral, all, vk::AccessFlagBits2::eShaderRead);
+    };
+    // Every upscaler and the reactive mask get finite input: a NaN or infinite scene pixel
+    // would spread through the upscaler's history and exposure. (A reduced scene is a copy the
+    // scene targets own.)
+    if (!reduced && !ten_bit) {
+        scene_pass(0);
+    }
+
+    const bool has_reactive = mask_ready || RecordReactive(input_color_view);
+
+    // DW8XL: glows far above white anti-alias in a tonemapped space (upscale_tonemap.comp),
+    // undone by the merge pass. In place: the merge overwrites the scene's RGB anyway.
+    static const bool tonemap_off = [] {
+        const char* v = std::getenv("SANCTUARY_UPSCALE_TONEMAP");
+        return v && v[0] == '0';
+    }();
+    const bool tonemapped = Dw8Layout() && !tonemap_off && !reduced && !ten_bit &&
+                            SanctuarySettings::Get().upscaler != SanctuarySettings::UpscalerTaa;
+    if (tonemapped) {
+        scene_pass(1);
     }
 
     const auto now = std::chrono::steady_clock::now();

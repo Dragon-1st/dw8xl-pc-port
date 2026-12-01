@@ -401,6 +401,13 @@ private:
         u32 size;
         Vulkan::StagingBufferRef staging;
     };
+public:
+    /// sanctuary: a buffer range the GPU copied into `staging` (recorded at the current tick) is
+    /// published to guest memory like an image readback; its pages stay write-protected until
+    /// then. False when deferred readbacks are off or the queue is full.
+    bool QueueBufferReadback(VAddr address, u64 size, const Vulkan::StagingBufferRef& staging);
+
+private:
     /// Records the copy of a GPU-modified image into a deferred staging allocation.
     std::optional<PendingDownload> RecordImageDownload(ImageId image_id);
 

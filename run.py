@@ -221,6 +221,16 @@ def main():
     data = Path(env.get('SANCTUARY_DATA_DIR', PORT))
     out = data / 'out'
     out.mkdir(parents=True, exist_ok=True)
+    # Debugging: SANCTUARY_* settings from <data>/debug_env.txt (KEY=VALUE lines), which the
+    # launcher would otherwise not pass on. Counted as set by the caller.
+    debug_env = data / 'debug_env.txt'
+    if debug_env.is_file():
+        for line in debug_env.read_text(encoding='utf-8').splitlines():
+            key, sep, value = line.strip().partition('=')
+            if sep and key.startswith('SANCTUARY_'):
+                env[key] = value
+                caller_env.add(key)
+                print(f'Debug setting from {debug_env.name}: {key}={value}', flush=True)
     # Older names of the settings file (upstream's gow3.ini and sanctuary.ini) are taken over.
     for old_name in ('sanctuary.ini', 'gow3.ini'):
         if not (data / 'dw8xl.ini').exists() and (data / old_name).is_file():

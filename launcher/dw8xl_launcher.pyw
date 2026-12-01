@@ -68,11 +68,13 @@ SOURCE_ZIP = APP / 'Source' / 'dw8xl-source.zip'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
 DEFAULTS = {'game_dir': '', 'update_dir': '', 'use_update': False, 'gamma': 1.0, 'vsync': False,
-            'keys': dict(game_profiles.DW8XL_KEYS), 'pad': {}, 'perf_stats': False, 'diagnostics': False}
+            'keys': dict(game_profiles.DW8XL_KEYS), 'pad': {}, 'perf_stats': False, 'diagnostics': False, 'shared_memory': True,
+            'mirror': ''}
 INI_DEFAULTS = {'display_mode': 'windowed', 'anisotropy': '16', 'fxaa': '0', 'rcas': '0',
                 'rcas_strength': '75', 'show_fps': '0', 'vibration': '100', 'mouse_lock': '0',
                 'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1'}
 TEMPORAL_AA = [('off', '关'), ('fsr3', 'FSR 3'), ('dlss', 'DLSS（NVIDIA RTX）')]
+MIRRORS = [('', '官方源'), ('tuna', '清华 TUNA 镜像'), ('ustc', '中科大 USTC 镜像')]   # scripts/toolchain.py
 DISPLAY_MODES = [('windowed', '窗口'), ('borderless', '无边框全屏'), ('fullscreen', '独占全屏')]
 ANISOTROPY = ['0', '2', '4', '8', '16']
 
@@ -169,6 +171,41 @@ def game_info(folder):
     return values.get('TITLE_ID', '?'), values.get('TITLE', '?'), values.get('APP_VER', '')
 
 
+def update_info(folder, game_dir):
+    """(usable, text) for the update box: what the folder holds, or how to fix a wrong choice."""
+    folder = Path(folder)
+    if not folder.is_dir():
+        return False, '找不到这个文件夹。'
+    from prepare import sfo
+
+    def category(path):
+        sfo_path = path / 'sce_sys' / 'param.sfo'
+        return sfo(sfo_path.read_bytes()).get('CATEGORY', '') if sfo_path.is_file() else ''
+    if not (folder / 'eboot.bin').is_file():
+        inner = [p for p in folder.iterdir() if p.is_dir() and (p / 'eboot.bin').is_file() and category(p) != 'gd']
+        if inner:
+            return False, f'补丁在子文件夹「{inner[0].name}」里，请选到那一层。'
+        return False, '这里没有 eboot.bin。请选补丁解包后的那一层文件夹（里面有 eboot.bin 和 sce_sys）。'
+    sfo_path = folder / 'sce_sys' / 'param.sfo'
+    if not sfo_path.is_file():
+        return False, '这里没有 sce_sys/param.sfo，补丁可能没有完整解包。'
+    values = sfo(sfo_path.read_bytes())
+    title_id, version = values.get('TITLE_ID', '?'), values.get('APP_VER', '')
+    if values.get('CATEGORY') == 'gd':
+        return False, f'这是游戏本体（{title_id} {version}），不是更新补丁。本体请填在上面的「游戏目录」。'
+    if game_dir:
+        game, update = Path(game_dir).resolve(), folder.resolve()
+        if game == update or game in update.parents or update in game.parents:
+            return False, '补丁目录不能和游戏目录相同或互相包含，请把补丁解包到单独的文件夹。'
+        try:
+            game_id = game_info(game)[0]
+        except (ValueError, OSError):
+            game_id = None
+        if game_id and game_id != title_id:
+            return False, f'这个补丁属于 {title_id}，和游戏目录的 {game_id} 不是同一个版本的游戏。'
+    return True, f'已识别：{title_id} 更新补丁 v{version.lstrip("0")}'
+
+
 def find_runtime_exe():
     for path in (RUNTIME / 'bin' / 'dw8xl-runtime.exe', RUNTIME / 'out' / 'dw8xl-runtime.exe'):
         if path.is_file():
@@ -223,8 +260,11 @@ class Launcher(tk.Tk):
             'vibration': tk.IntVar(value=int(ini['vibration'] or 100)),
             'mouse_lock': tk.BooleanVar(value=ini['mouse_lock'] == '1'),
             'perf_stats': tk.BooleanVar(value=bool(self.cfg['perf_stats'])),
+            'shared_memory': tk.BooleanVar(value=bool(self.cfg['shared_memory'])),
             'diagnostics': tk.BooleanVar(value=bool(self.cfg['diagnostics'])),
-            'status': tk.StringVar(), 'game_status': tk.StringVar(), 'task': tk.StringVar(value='就绪'),
+            'mirror': tk.StringVar(value=dict(MIRRORS).get(self.cfg['mirror'], MIRRORS[0][1])),
+            'status': tk.StringVar(), 'game_status': tk.StringVar(), 'update_status': tk.StringVar(),
+            'task': tk.StringVar(value='就绪'),
         }
         self.key_vars = {b: tk.StringVar(value=self.cfg['keys'].get(b, '')) for b, _ in KEY_ROWS}
         pad_names = dict(PAD_BUTTONS)
@@ -232,6 +272,12 @@ class Launcher(tk.Tk):
                          for b, _ in PAD_ROWS}
         self.build_ui()
         self.check_game()
+        # An update unpacked by the launcher goes to UpdateData: offer it when none is chosen yet.
+        if not self.v['update_dir'].get().strip() and update_info(APP / 'UpdateData', self.v['game_dir'].get().strip())[0]:
+            self.v['update_dir'].set(str(APP / 'UpdateData'))
+        for key in ('update_dir', 'use_update', 'game_dir'):
+            self.v[key].trace_add('write', lambda *_: self.check_update())
+        self.check_update()
         self.refresh_build_status()
         self.after(100, self.pump)
 
@@ -277,8 +323,11 @@ class Launcher(tk.Tk):
         upd.grid(row=1, column=0, sticky='ew', pady=(8, 0))
         ttk.Entry(upd, textvariable=self.v['update_dir'], width=62).grid(row=0, column=0)
         ttk.Button(upd, text='浏览…', command=lambda: self.pick_dir('update_dir')).grid(row=0, column=1, padx=4)
-        ttk.Checkbutton(upd, variable=self.v['use_update'], text='启动时叠加更新补丁（未充分测试；默认只用本体 1.00）').grid(
-            row=1, column=0, columnspan=2, sticky='w')
+        self.update_label = ttk.Label(upd, textvariable=self.v['update_status'], foreground='#555',
+                                      justify='left', wraplength=540)
+        self.update_label.grid(row=1, column=0, columnspan=2, sticky='w')
+        ttk.Checkbutton(upd, variable=self.v['use_update'], text='启动时叠加更新补丁（实验性；不勾选则只运行本体）').grid(
+            row=2, column=0, columnspan=2, sticky='w')
         pkg = ttk.LabelFrame(page, text='准备游戏：从自己的 PKG 解包', padding=8)
         pkg.grid(row=2, column=0, sticky='ew', pady=(8, 0))
         pkg_buttons = ttk.Frame(pkg)
@@ -374,27 +423,33 @@ class Launcher(tk.Tk):
         self.build_button = ttk.Button(buttons, text='编译并安装运行时', command=self.build_runtime)
         self.build_button.pack(side='left')
         ttk.Button(buttons, text='删除工具链（释放空间）', command=self.remove_toolchain).pack(side='left', padx=6)
+        ttk.Label(buttons, text='下载源').pack(side='left', padx=(18, 4))
+        ttk.Combobox(buttons, textvariable=self.v['mirror'], state='readonly', width=16,
+                     values=[n for _, n in MIRRORS]).pack(side='left')
         self.build_bar = ttk.Progressbar(page, length=600, mode='indeterminate')
         self.build_bar.grid(row=2, column=0, columnspan=3, sticky='ew')
         self.build_log = scrolledtext.ScrolledText(page, width=86, height=14, font=('Consolas', 8), state='disabled')
         self.build_log.grid(row=3, column=0, columnspan=3, sticky='ew', pady=(6, 0))
         self.note(page, 4, '首次编译会自动下载便携版 MSYS2 编译工具链（约 1.5 GB，放在 UserData\\toolchain，'
-                           '不会安装到系统），然后用随附的源代码编译 dw8xl-runtime.exe 并安装到 Runtime\\bin。')
+                           '不会安装到系统），然后用随附的源代码编译 dw8xl-runtime.exe 并安装到 Runtime\\bin。'
+                           '在中国大陆下载很慢时，可把「下载源」改为清华或中科大镜像。')
 
     def page_advanced(self, page):
         self.row(page, 0, '性能统计', ttk.Checkbutton(page, variable=self.v['perf_stats'],
                                                   text='每 10 秒把帧率、帧时间和 GPU 耗时写入日志'), width=14)
         self.row(page, 1, '诊断模式', ttk.Checkbutton(page, variable=self.v['diagnostics'],
                                                   text='F11 抓帧到 UserData\\user\\captures，并转储渲染目标（很慢）'), width=14)
+        self.row(page, 2, '共享内存', ttk.Checkbutton(page, variable=self.v['shared_memory'],
+                                                  text='CPU 与 GPU 共用特效粒子内存（实验性；解决火计等特效掉帧，画面异常时可关闭）'), width=14)
         links = ttk.Frame(page)
-        links.grid(row=2, column=0, columnspan=2, sticky='w', pady=8)
+        links.grid(row=3, column=0, columnspan=2, sticky='w', pady=8)
         ttk.Button(links, text='打开数据文件夹', command=lambda: open_path(DATA)).pack(side='left')
         ttk.Button(links, text='清除着色器缓存', command=self.clear_shader_cache).pack(side='left', padx=6)
         for name in ('LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md'):
             path = next((p for p in (APP / name, RUNTIME / name) if p.is_file()), None)
             if path:
                 ttk.Button(links, text=name, command=lambda p=path: open_path(p)).pack(side='left', padx=2)
-        self.note(page, 3, f'{TITLE}：非官方的 PS4 版《真三国无双7 猛将传》PC 运行时，GNU GPL v2。'
+        self.note(page, 4, f'{TITLE}：非官方的 PS4 版《真三国无双7 猛将传》PC 运行时，GNU GPL v2。'
                            '不包含任何游戏文件。基于 SanctuaryPort 与 shadPS4（见 NOTICE.md）。')
 
     # ---------------------------------------------------------------- helpers
@@ -418,6 +473,26 @@ class Launcher(tk.Tk):
         note = '' if title_id in TITLE_IDS else '  （未测试的版本，可能无法运行）'
         self.v['game_status'].set(f'{title}  [{title_id} {version}]{note}')
         return True
+
+    def check_update(self):
+        """The update box's status line; returns the problem that stops a start with the update."""
+        folder = self.v['update_dir'].get().strip()
+        use = self.v['use_update'].get()
+        if not folder:
+            usable, text = False, ('未设置，只运行游戏本体。有更新补丁时，点「浏览…」选择补丁解包后的文件夹'
+                                   '（里面有 eboot.bin 和 sce_sys），或用下面的「解包更新补丁 PKG…」。')
+        else:
+            try:
+                usable, text = update_info(folder, self.v['game_dir'].get().strip())
+            except (ValueError, OSError) as error:
+                usable, text = False, f'无法读取：{error}'
+            if usable:
+                text += '，开始游戏时会叠加在本体上使用。' if use else '。勾选下面的选项后才会使用，现在只运行本体。'
+        self.v['update_status'].set(text)
+        self.update_label.config(foreground='#555' if usable or not folder else ('#b00000' if use else '#a06000'))
+        if use and not usable:
+            return text if folder else '勾选了「叠加更新补丁」，但还没有选择补丁目录。'
+        return None
 
     def start_capture(self, button, append):
         self.capture = (button, append)
@@ -561,13 +636,16 @@ class Launcher(tk.Tk):
         if not messagebox.askokcancel(TITLE, '将下载编译工具链（首次约 1.5 GB）并从源代码编译运行时，'
                                              '首次需要 15–40 分钟。继续？'):
             return
-        tc = toolchain.Toolchain(TOOLCHAIN)
+        self.save()
+        tc = toolchain.Toolchain(TOOLCHAIN, self.cfg['mirror'])
         self.build_bar.start(12)
         self.build_button.config(state='disabled')
 
         def work():
             if not tc.ready():
                 tc.install(self.log_build, self.set_task)
+            else:
+                tc.set_mirror(self.log_build)
             if source == BUILD_DIR:
                 self.set_task('解压源代码 …')
                 toolchain.unpack_source(SOURCE_ZIP, BUILD_DIR, self.log_build)
@@ -593,7 +671,9 @@ class Launcher(tk.Tk):
         if not TOOLCHAIN.parent.exists():
             messagebox.showinfo(TITLE, '没有已下载的工具链。')
             return
-        if messagebox.askokcancel(TITLE, f'删除 {TOOLCHAIN.parent} 和编译缓存？（之后编译需要重新下载）'):
+        if messagebox.askokcancel(TITLE, f'删除工具链 {TOOLCHAIN.parent} 和编译临时目录 {BUILD_DIR.parent}？\n\n'
+                                         f'已安装的运行时（{RUNTIME / "bin"}）不受影响，游戏照常可以启动；'
+                                         '只是以后重新编译时需要再下载工具链。'):
             import shutil
             shutil.rmtree(TOOLCHAIN.parent, ignore_errors=True)
             shutil.rmtree(BUILD_DIR.parent, ignore_errors=True)
@@ -607,7 +687,9 @@ class Launcher(tk.Tk):
         self.cfg.update(game_dir=self.v['game_dir'].get().strip(), update_dir=self.v['update_dir'].get().strip(),
                         use_update=self.v['use_update'].get(), gamma=round(self.v['gamma'].get(), 2),
                         vsync=self.v['vsync'].get(), keys={b: v.get() for b, v in self.key_vars.items()},
-                        pad=pad, perf_stats=self.v['perf_stats'].get(), diagnostics=self.v['diagnostics'].get())
+                        pad=pad, perf_stats=self.v['perf_stats'].get(), diagnostics=self.v['diagnostics'].get(),
+                        shared_memory=self.v['shared_memory'].get(),
+                        mirror={n: c for c, n in MIRRORS}[self.v['mirror'].get()])
         self.cfg.pop('pad_layout', None)
         CONFIG.write_text(json.dumps(self.cfg, ensure_ascii=False, indent=2), encoding='utf-8')
         temporal_aa = {n: k for k, n in TEMPORAL_AA}.get(self.v['temporal_aa'].get(), 'off')
@@ -638,6 +720,8 @@ class Launcher(tk.Tk):
             env['SANCTUARY_PAD_MAP'] = ','.join(f'{b}={c}' for b, c in self.cfg['pad'].items())
         if self.cfg['use_update'] and self.cfg['update_dir']:
             env['SANCTUARY_PATCH_DIR'] = str(Path(self.cfg['update_dir']).resolve())
+        # Particle buffers the CPU and GPU both write every frame (BufferCache shared regions).
+        env['SANCTUARY_SHARED_BUFFERS'] = '1' if self.cfg.get('shared_memory', True) else '0'
         if self.cfg['perf_stats']:
             env.update(SANCTUARY_FRAME_STATS='1', SANCTUARY_PERF_DIAG='1', SANCTUARY_GPU_PROFILE='1')
         if self.cfg['diagnostics']:
@@ -652,6 +736,11 @@ class Launcher(tk.Tk):
         if not self.check_game():
             self.tabs.select(0)
             messagebox.showerror(TITLE, '请先选择有效的游戏目录（含 eboot.bin 和 sce_sys/param.sfo）。')
+            return
+        problem = self.check_update()
+        if problem:
+            self.tabs.select(0)
+            messagebox.showerror(TITLE, f'更新补丁：{problem}\n\n请改正补丁目录，或取消勾选「启动时叠加更新补丁」只运行本体。')
             return
         if not find_runtime_exe():
             self.tabs.select(4)

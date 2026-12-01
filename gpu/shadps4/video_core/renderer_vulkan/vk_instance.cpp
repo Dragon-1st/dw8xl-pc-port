@@ -446,6 +446,9 @@ bool Instance::CreateDevice() {
     }
     image_view_min_lod = add_extension(VK_EXT_IMAGE_VIEW_MIN_LOD_EXTENSION_NAME);
     supports_memory_budget = add_extension(VK_EXT_MEMORY_BUDGET_EXTENSION_NAME);
+    // sanctuary: guest memory the CPU and GPU both write every frame is imported for the GPU
+    // (BufferCache shared regions), as the PS4's unified memory.
+    external_memory_host = add_extension(VK_EXT_EXTERNAL_MEMORY_HOST_EXTENSION_NAME);
     // sanctuary: FSR 4 v07 INT8 (vk_temporal_upscaler): quad derivatives in compute shaders.
     compute_shader_derivatives = add_extension(VK_KHR_COMPUTE_SHADER_DERIVATIVES_EXTENSION_NAME);
     // sanctuary: FSR 4.1.1 passes (dot2 of halves accumulated in float, as vkd3d-proton translates them).

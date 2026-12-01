@@ -279,32 +279,79 @@ static void profile_fault_site(uintptr_t rip) {
 }
 static DWORD WINAPI profiler_thread(LPVOID unused) {
     (void)unused;
-    enum { SLOTS=8192, TOP=15 };
-    static struct { uintptr_t key; uint32_t count; } table[SLOTS];
+    enum { SLOTS=8192, TOP=15, DEPTH=24 };
+    static struct { uintptr_t key; uint32_t count; } table[SLOTS], inclusive[SLOTS];
     const DWORD pid=GetCurrentProcessId(), self=GetCurrentThreadId();
+    /* SANCTUARY_PROFILE_THREAD=<part of a thread name>: only those threads, and the functions
+     * on their stacks too (inclusive time: a function and what it calls). */
+    const char *only=getenv("SANCTUARY_PROFILE_THREAD");
+    if (only && !*only) only=NULL;
     for (unsigned window=1;;++window) {
         memset(table,0,sizeof(table));
+        memset(inclusive,0,sizeof(inclusive));
         uint32_t samples=0;
-        for (ULONGLONG end=GetTickCount64()+5000; GetTickCount64()<end; Sleep(5)) {
-            HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);
-            THREADENTRY32 entry={.dwSize=sizeof(entry)};
-            for (BOOL ok=Thread32First(snap,&entry); ok; ok=Thread32Next(snap,&entry)) {
-                if (entry.th32OwnerProcessID!=pid || entry.th32ThreadID==self) continue;
-                HANDLE thread=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,entry.th32ThreadID);
+        static DWORD ids[1024];
+        static int nids;
+        static ULONGLONG scanned;
+        for (ULONGLONG end=GetTickCount64()+5000; GetTickCount64()<end; Sleep(only ? 1 : 5)) {
+            /* The thread list (and, filtered, the names) is read once a second: with a filter the
+             * samples then come every millisecond instead of every few dozen. */
+            if (!only || GetTickCount64()-scanned>=1000) {
+                scanned=GetTickCount64();
+                nids=0;
+                HANDLE snap=CreateToolhelp32Snapshot(TH32CS_SNAPTHREAD,0);
+                THREADENTRY32 entry={.dwSize=sizeof(entry)};
+                for (BOOL ok=Thread32First(snap,&entry); ok && nids<1024; ok=Thread32Next(snap,&entry)) {
+                    if (entry.th32OwnerProcessID!=pid || entry.th32ThreadID==self) continue;
+                    if (only) {
+                        HANDLE named=OpenThread(THREAD_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ThreadID);
+                        if (!named) continue;
+                        char name[128];
+                        thread_name(named,name,sizeof(name));
+                        CloseHandle(named);
+                        if (!strstr(name,only)) continue;
+                    }
+                    ids[nids++]=entry.th32ThreadID;
+                }
+                CloseHandle(snap);
+            }
+            for (int t=0; t<nids; ++t) {
+                HANDLE thread=OpenThread(THREAD_SUSPEND_RESUME|THREAD_GET_CONTEXT,FALSE,ids[t]);
                 if (!thread) continue;
-                CONTEXT c={.ContextFlags=CONTEXT_CONTROL};
+                CONTEXT c={.ContextFlags=CONTEXT_FULL};
                 if (SuspendThread(thread)!=(DWORD)-1) {
                     if (GetThreadContext(thread,&c)) {
                         uintptr_t key=(uintptr_t)c.Rip & ~(uintptr_t)15; /* 16-byte buckets */
                         size_t h=(key>>4)%SLOTS;
                         while (table[h].count && table[h].key!=key) h=(h+1)%SLOTS;
                         table[h].key=key; ++table[h].count; ++samples;
+                        if (only) {
+                            /* Walk the host frames (guest code has no unwind data: the walk ends there). */
+                            CONTEXT f=c;
+                            uintptr_t seen[DEPTH]; int nseen=0;
+                            for (int d=0; d<DEPTH; ++d) {
+                                DWORD64 image=0;
+                                PRUNTIME_FUNCTION fn=RtlLookupFunctionEntry(f.Rip,&image,NULL);
+                                if (!fn) break;
+                                const uintptr_t start=(uintptr_t)(image+fn->BeginAddress);
+                                int dup=0;
+                                for (int k=0;k<nseen;++k) dup|=seen[k]==start;
+                                if (!dup) {
+                                    seen[nseen++]=start;
+                                    size_t g=(start>>4)%SLOTS;
+                                    while (inclusive[g].count && inclusive[g].key!=start) g=(g+1)%SLOTS;
+                                    inclusive[g].key=start; ++inclusive[g].count;
+                                }
+                                PVOID handler_data=NULL; DWORD64 establisher=0;
+                                RtlVirtualUnwind(UNW_FLAG_NHANDLER,image,f.Rip,fn,&f,&handler_data,&establisher,NULL);
+                                if (!f.Rip) break;
+                            }
+                        }
                     }
                     ResumeThread(thread);
                 }
                 CloseHandle(thread);
             }
-            CloseHandle(snap);
         }
         fprintf(stderr,"Profile window %u: %u samples; hottest:\n",window,samples);
         for (int n=0;n<TOP;++n) {
@@ -315,6 +362,18 @@ static DWORD WINAPI profiler_thread(LPVOID unused) {
             describe_address(where,sizeof(where),table[best].key);
             fprintf(stderr,"  %5.1f%%  %s\n",100.0*table[best].count/(samples ? samples : 1),where);
             table[best].count=0;
+        }
+        if (only) {
+            fprintf(stderr,"Profile window %u, functions by inclusive time (%s):\n",window,only);
+            for (int n=0;n<30;++n) {
+                size_t best=SLOTS;
+                for (size_t i=0;i<SLOTS;++i) if (inclusive[i].count && (best==SLOTS || inclusive[i].count>inclusive[best].count)) best=i;
+                if (best==SLOTS) break;
+                char where[MAX_PATH+96];
+                describe_address(where,sizeof(where),inclusive[best].key);
+                fprintf(stderr,"  %5.1f%%  %s\n",100.0*inclusive[best].count/(samples ? samples : 1),where);
+                inclusive[best].count=0;
+            }
         }
         for (size_t i=0;i<256 && fault_sites[i].rip;++i) {
             if (!fault_sites[i].count) continue;

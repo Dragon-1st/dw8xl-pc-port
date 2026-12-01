@@ -8,6 +8,7 @@ import hashlib
 import json
 from pathlib import Path
 import struct
+import game_profiles
 from prepare import parse_self, read_self, span, unpack
 
 
@@ -73,7 +74,7 @@ def module(path):
 
 def link(game, out):
     main = module(game/'eboot.bin')
-    libc = module(game/'sce_module/libc.prx')
+    libc = module(game_profiles.module_path(game, 'libc.prx') or game/'sce_module/libc.prx')
     raw = (out/'boot.bin').read_bytes()
     magic, size, entry, ns, nr, ni, flags = unpack('<8s6Q', raw, 0)
     if magic != b'G3PROBE2':

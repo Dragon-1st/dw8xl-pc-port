@@ -2853,8 +2853,10 @@ void Rasterizer::BindBuffers(const Shader::Info& stage, const PreparedStage* pre
                     LOG_ERROR(Render, "Clamped size from {} to {} for stage {:#x}",
                               vsharp.GetSize(), size, stage.pgm_hash);
                 }
+                if (desc.is_written) VideoCore::SetGpuWriterTag(stage.pgm_hash);
                 const auto [buffer, offset] = buffer_cache.ObtainBuffer(
                     vsharp.base_address, size, desc.is_written, desc.is_formatted);
+                if (desc.is_written) VideoCore::SetGpuWriterTag(0);
                 const u64 offset_aligned = Common::AlignDown(offset, alignment);
                 const u64 adjust = offset - offset_aligned;
                 if (adjust % 4 != 0) {
@@ -3897,7 +3899,10 @@ void Rasterizer::FillBuffer(VAddr address, u32 num_bytes, u32 value, bool is_gds
         if (is_gds) {
             return {buffer_cache.GetGdsBuffer(), address};
         }
-        return buffer_cache.ObtainBuffer(address, num_bytes, true);
+        VideoCore::SetGpuWriterTag(1);
+        const auto result = buffer_cache.ObtainBuffer(address, num_bytes, true);
+        VideoCore::SetGpuWriterTag(0);
+        return result;
     }();
     runtime.FillBuffer(buffer, offset, num_bytes, value);
 }
@@ -3934,7 +3939,10 @@ void Rasterizer::CopyBuffer(VAddr dst, VAddr src, u32 num_bytes, bool dst_gds, b
         if (dst_gds) {
             return {gds_buffer, dst};
         }
-        return buffer_cache.ObtainBuffer(dst, num_bytes, true, true);
+        VideoCore::SetGpuWriterTag(2);
+        const auto result = buffer_cache.ObtainBuffer(dst, num_bytes, true, true);
+        VideoCore::SetGpuWriterTag(0);
+        return result;
     }();
     const vk::BufferCopy copy = {
         .srcOffset = src_offset,
@@ -3989,6 +3997,7 @@ bool Rasterizer::ReadMemory(VAddr addr, u64 size, bool assume_locks) {
 
 void Rasterizer::ProcessDownloadImages() {
     DrainDrawPipe();
+    buffer_cache.RecordHotReadbacks();
     texture_cache.ProcessDownloadImages();
 }
 
@@ -4020,6 +4029,7 @@ void Rasterizer::RegisterMemory(VAddr addr, u64 size) {
 
 void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
     DrainDrawPipe();
+    buffer_cache.UnmapMemory(addr, size);
     buffer_cache.InvalidateMemory(addr, size);
     texture_cache.UnmapMemory(addr, size);
     {

@@ -74,6 +74,24 @@ struct PageManager::Impl {
             SanctuaryStats::gpu_signal_faults.fetch_add(1, std::memory_order_relaxed);
         }
         if (Common::IsWriteError(context)) {
+#ifdef _WIN32
+            // SANCTUARY_PERF_DIAG: which game code writes GPU-tracked memory (buffer_cache.cpp).
+            // A write inside a host function (memcpy): its caller, one frame up, is the game code.
+            if (WriteFaultSitesWanted()) {
+                CONTEXT frame = *static_cast<EXCEPTION_POINTERS*>(context)->ContextRecord;
+                const u64 code = frame.Rip;
+                u64 caller = 0;
+                DWORD64 image_base = 0;
+                if (auto* entry = RtlLookupFunctionEntry(frame.Rip, &image_base, nullptr)) {
+                    PVOID handler_data = nullptr;
+                    DWORD64 establisher = 0;
+                    RtlVirtualUnwind(UNW_FLAG_NHANDLER, image_base, frame.Rip, entry, &frame,
+                                     &handler_data, &establisher, nullptr);
+                    caller = frame.Rip;
+                }
+                NoteWriteFaultSite(addr, code, caller);
+            }
+#endif
             SanctuaryStats::Timer timer{SanctuaryStats::t_write_faults};
             return rasterizer->OnWriteFault(addr, is_gpu_thread);
         } else {

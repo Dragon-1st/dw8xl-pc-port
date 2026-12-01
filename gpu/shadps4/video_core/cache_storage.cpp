@@ -183,14 +183,30 @@ bool WriteVector(const BlobType type, std::filesystem::path&& path_, std::vector
                 // write (the queue is not drained at exit) never leaves a truncated blob that
                 // the next start would load.
                 using namespace Common::FS;
+                // A folder this process cannot write to (antivirus "controlled folder access",
+                // a read-only copy, ...) fails every blob: after a run of failures, say so once
+                // and stop trying (this runs on the single cache I/O thread).
+                static int failures_in_row = 0;
+                if (failures_in_row >= 16) {
+                    return;
+                }
                 auto temp{path};
                 temp += ".tmp";
                 {
                     const auto file = IOFile{temp, FileAccessMode::Create};
                     if (!file.IsOpen() || file.Write(v) != v.size()) {
+                        if (++failures_in_row == 16) {
+                            std::printf("Shader cache: cannot write to %s; shaders are not cached "
+                                        "and are compiled again at every start (move the game "
+                                        "folder out of Desktop / Documents, or allow "
+                                        "dw8xl-runtime.exe in the antivirus' protected folders)\n",
+                                        path.parent_path().string().c_str());
+                            std::fflush(stdout);
+                        }
                         return;
                     }
                 }
+                failures_in_row = 0;
                 std::error_code error;
                 std::filesystem::rename(temp, path, error);
             }

@@ -5,7 +5,15 @@
 
 #include "sanctuary_copy.h"
 
+#include <atomic>
+#include <chrono>
 #include <deque>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <optional>
+#include <unordered_map>
+#include <unordered_set>
 #include <boost/container/small_vector.hpp>
 
 #include "common/interval_set.h"
@@ -35,6 +43,13 @@ namespace VideoCore {
 class TextureCache;
 class MemoryTracker;
 class PageManager;
+
+/// SANCTUARY_PERF_DIAG: the code address of a CPU write fault, for the write-hit report.
+void NoteWriteFaultSite(VAddr address, u64 code, u64 caller);
+bool WriteFaultSitesWanted();
+/// SANCTUARY_PERF_DIAG: who the next GPU-written bindings on this thread are for (shader hash,
+/// or 1 = DMA fill, 2 = DMA copy; 0 = unknown), for the write-hit report.
+void SetGpuWriterTag(u64 tag);
 
 class BufferCache {
     static constexpr u64 ADDRESS_SPACE_BITS = 40;
@@ -121,6 +136,14 @@ public:
     /// Synchronizes all buffers needed for DMA.
     void SynchronizeDmaBuffers();
 
+    /// sanctuary: copies the GPU-written buffer ranges the CPU keeps writing ("hot") back to guest
+    /// memory without waiting for the GPU (TextureCache's deferred readbacks). Runs where images
+    /// are read back (before a fence the guest sees), on the GPU thread.
+    void RecordHotReadbacks();
+
+    /// sanctuary: the guest unmaps [device_addr, device_addr + size): shared regions there end.
+    void UnmapMemory(VAddr device_addr, u64 size);
+
     /// Commits pending sparse buffer memory binds. Must be called before every scheduler submit.
     void SubmitPendingArenaBinds(Vulkan::SubmitInfo& info);
 
@@ -145,7 +168,8 @@ private:
     /// sanctuary: grows the BDA page table so that it covers blocks below `end_block`.
     void GrowBdaPageTable(u64 end_block);
 
-    void DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size);
+    /// Bytes downloaded (0: nothing in the range was GPU-modified).
+    u64 DownloadMemory(const Buffer* arena, VAddr device_addr, u64 size);
 
     bool SynchronizeMemory(const Buffer* arena, VAddr device_addr, u32 size, bool is_written,
                            bool is_texel_buffer);
@@ -178,6 +202,47 @@ private:
     StreamBuffer stream_buffer;
     Buffer gds_buffer;
     RangeSet gpu_modified_ranges;
+
+    /// sanctuary (RecordHotReadbacks): a CPU write that had to wait for the GPU and download makes
+    /// the GPU-written binding around it hot for a few seconds; each time a shader writes a hot
+    /// range again, the next readback point copies it back in the background. DW8XL's fire event
+    /// (Changshan): ~40 particle buffers a compute shader writes and the CPU refills every frame,
+    /// each a full GPU wait before (half the GPU thread's time). SANCTUARY_BUFFER_READBACK=0: off.
+    struct HotRange {
+        u64 size{};
+        std::chrono::steady_clock::time_point until{};
+        bool written{};
+    };
+    void NoteGpuWrite(VAddr address, u64 size);
+    void NoteHotCpuWrite(VAddr address);
+    bool hot_readbacks{};
+    std::mutex hot_mutex;
+    std::unordered_map<VAddr, u64> recent_gpu_writes; ///< binding start -> size
+    std::unordered_map<VAddr, HotRange> hot_ranges;
+    std::atomic<bool> has_hot_ranges{false};
+
+    /// sanctuary (SANCTUARY_SHARED_BUFFERS=1): the hot ranges as the PS4 has them, one memory for
+    /// the CPU and the GPU. Their blocks are guest memory imported for the GPU
+    /// (VK_EXT_external_memory_host, through the untracked second view of guest memory): bindings
+    /// there use that buffer and the BDA page table points there; the pages stay unprotected, so
+    /// CPU writes neither fault nor wait, and nothing is uploaded or downloaded. Ordering is the
+    /// game's own (its fences), as on the PS4.
+    struct SharedRegion {
+        VAddr end{};
+        std::unique_ptr<Buffer> buffer;
+    };
+    bool shared_buffers{};
+    std::mutex shared_mutex;
+    std::map<VAddr, SharedRegion> shared_regions;      ///< by start, block-aligned
+    std::atomic<bool> has_shared{false};
+    std::vector<std::pair<VAddr, u64>> share_requests; ///< under hot_mutex
+    std::unordered_set<VAddr> share_refused;           ///< region starts not to share again
+    u64 shared_bytes{};
+    std::optional<std::pair<const Buffer*, u64>> SharedBinding(VAddr device_addr, u64 size);
+    bool OverlapsShared(VAddr device_addr, u64 size);
+    bool MakeShared(VAddr device_addr, u64 size);
+    void DropShared(VAddr start, VAddr end);
+    void WriteBdaEntries(VAddr start, VAddr end, const Buffer* shared);
 
     std::unique_ptr<FaultManager> fault_manager;
     std::unique_ptr<Buffer> bda_pagetable_buffer;

@@ -13,6 +13,8 @@ from pathlib import Path
 import struct
 import sys
 
+import game_profiles
+
 
 def span(data, offset, size):
     if offset < 0 or size < 0 or offset + size > len(data):
@@ -252,7 +254,7 @@ def prepare(game, out):
                   'sceKernelGetDirectMemorySize', 'sceKernelAllocateDirectMemory',
                   'sceKernelMapDirectMemory', 'sceKernelReleaseDirectMemory', 'sceKernelMunmap')
     known = {nid(name): name for name in candidates}
-    libc_evidence = inspect_libc(game / 'sce_module/libc.prx')
+    libc_evidence = inspect_libc(game_profiles.module_path(game, 'libc.prx') or game / 'sce_module/libc.prx')
     out.mkdir(parents=True, exist_ok=True)
     # A deliberately small format, consumed by probe.c; no host struct packing.
     with (out / 'boot.bin').open('wb') as f:
@@ -283,7 +285,8 @@ def prepare(game, out):
                   relocation_counts=dict(counts), import_count=len(names), imports=names,
                   import_name_hints={name: known[name.split('#')[0]] for name in names if name.split('#')[0] in known},
                   libc_evidence=libc_evidence,
-                  bundled_modules=sorted(p.name for p in (game / 'sce_module').iterdir()),
+                  bundled_modules=sorted({p.name for folder in game_profiles.game_layers(game)
+                                          if (folder / 'sce_module').is_dir() for p in (folder / 'sce_module').iterdir()}),
                   resources=dict(resources), resource_bytes=total_bytes,
                   status='Prepared only; execution and Vulkan are tested separately.')
     write_report(out / 'analysis.json', report)

@@ -4,18 +4,39 @@
 // linear light, an edge pixel 10% covered is still far above white after the game's tonemap,
 // so anti-aliasing left hard, jagged glow edges. c / (1 + max(c)) keeps them in 0..1 for the
 // upscaler; upscale_merge.comp undoes it (c / (1 - max(c))). Alpha is the game's, untouched.
+//
+// Both modes first replace non-finite values: DW8XL's fire event (Changshan) leaves NaN or
+// infinite pixels in the scene, and one of them made the upscaler's auto exposure NaN: whole
+// black frames. Tested on the bits (max() and isnan() on NaN are not reliable on every driver).
+// mode 0: only that (before the reactive mask and every upscaler); mode 1: and the tonemap.
 #version 450
 
 layout(local_size_x = 8, local_size_y = 8) in;
 
 layout(binding = 0, rgba16f) uniform image2D scene;
 
+layout(push_constant) uniform Push {
+    uint mode;
+};
+
+vec4 Finite(vec4 c) {
+    const uvec4 bits = floatBitsToUint(c);
+    const bvec4 special = equal(bits & 0x7f800000u, uvec4(0x7f800000u));
+    const bvec4 nan = bvec4(uvec4(special) & uvec4(notEqual(bits & 0x007fffffu, uvec4(0u))));
+    const vec4 inf = vec4(65504.0) * sign(uintBitsToFloat(bits & 0x80000000u | 0x3f800000u));
+    return mix(mix(c, inf, special), vec4(0.0), nan);
+}
+
 void main() {
     const ivec2 pixel = ivec2(gl_GlobalInvocationID.xy);
     if (any(greaterThanEqual(pixel, imageSize(scene)))) {
         return;
     }
-    const vec4 c = imageLoad(scene, pixel);
-    const vec3 rgb = max(c.rgb, vec3(0.0)); // also turns NaN into 0
+    const vec4 c = Finite(imageLoad(scene, pixel));
+    if (mode == 0u) {
+        imageStore(scene, pixel, c);
+        return;
+    }
+    const vec3 rgb = clamp(c.rgb, vec3(0.0), vec3(65504.0));
     imageStore(scene, pixel, vec4(rgb / (1.0 + max(max(rgb.r, rgb.g), rgb.b)), c.a));
 }

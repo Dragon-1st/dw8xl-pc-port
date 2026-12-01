@@ -4,6 +4,7 @@ modules: bundled PRX files linked into the image (link_modules.py), in order; ea
          sce_module/, then at the root of the game folder (module_path).
 env: default environment for the run (run.py); a value already set wins.
 """
+import os
 from pathlib import Path
 
 # Red-zone protection always: the startup probe sees no overwrite, but a leaf function at
@@ -100,6 +101,9 @@ PROFILES = {
                           'SANCTUARY_STALE_READBACK': '1',
                           'SANCTUARY_DISABLED_OPTIMIZATIONS': str(4096 | 8192),
                           'SANCTUARY_VSYNC': '0',
+                          # Fire event (Changshan): the CPU refills ~40 particle buffers a frame that a
+                          # compute shader wrote; one wide download per frame instead of a GPU wait each.
+                          'SANCTUARY_FAULT_DOWNLOAD_KB': '32768',
                           # FSR 3 / frame generation hooks (vk_camera_motion.h, docs/UPSCALER.md).
                           'SANCTUARY_SCENE_LAYOUT': 'dw8xl',
                           'SANCTUARY_KEY_MAP': key_map_spec(DW8XL_KEYS)}},
@@ -148,11 +152,19 @@ def inline_addons(game):
     return any(len(p.name) == 16 and (p / 'sce_sys').is_dir() for p in folders)
 
 
+def game_layers(game):
+    """The folders /app0 is read from: the game, then the base game under an update read in place
+    (SANCTUARY_APP0_LOWER, run.py); an update ships no sce_module of its own."""
+    lower = os.environ.get('SANCTUARY_APP0_LOWER')
+    return [Path(game)] + ([Path(lower)] if lower and Path(lower).resolve() != Path(game).resolve() else [])
+
+
 def module_path(game, name):
     """Where a bundled module is: sce_module/, or the folder's root (/app0/dlcldr.prx), or None."""
-    for path in (Path(game) / 'sce_module' / name, Path(game) / name):
-        if path.is_file():
-            return path
+    for folder in game_layers(game):
+        for path in (folder / 'sce_module' / name, folder / name):
+            if path.is_file():
+                return path
     return None
 
 

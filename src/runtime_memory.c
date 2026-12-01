@@ -808,6 +808,18 @@ int runtime_memory_write_backing(uintptr_t address, const void *data, uint64_t s
     read_unlock();
     return ok;
 }
+/* The backing view's address of [address, address+size) when one mapping covers it (contiguous
+ * storage), else NULL. The GPU imports it for memory the CPU and GPU both write (BufferCache). */
+void *runtime_memory_backing_pointer(uintptr_t address, uint64_t size) {
+    void *p=NULL;
+    read_lock();
+    size_t i=vma_index(address);
+    if (backing_base && i<vma_count && vmas[i].start<=address && address+size<=vmas[i].end &&
+        vmas[i].kind!=KIND_RESERVED)
+        p=backing_base+vmas[i].phys+(address-vmas[i].start);
+    read_unlock();
+    return p;
+}
 /* Per-thread cache of recently found regions for the GPU's per-draw queries:
  * entries hold for as long as the table generation they were read at. */
 typedef struct { uint64_t generation; uintptr_t start, end; int kind; } CachedRegion;

@@ -157,6 +157,22 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
     return true;
 }
 
+bool TextureCache::QueueBufferReadback(VAddr address, u64 size,
+                                       const Vulkan::StagingBufferRef& staging) {
+    if (!deferred_readbacks) {
+        return false;
+    }
+    std::scoped_lock lock{readback_mutex};
+    if (!pending_readbacks.CanFit(size)) {
+        return false;
+    }
+    WatchReadback<true>(address, size);
+    pending_readbacks.Push(address, size, scheduler.CurrentTick(), staging);
+    has_pending_readbacks.store(true, std::memory_order_release);
+    ++readbacks_queued;
+    return true;
+}
+
 void TextureCache::CancelReadbacks(VAddr address, u64 size) {
     if (!deferred_readbacks) return;
     std::scoped_lock lock{readback_mutex};

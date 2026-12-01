@@ -13,6 +13,11 @@ import zipfile
 from pathlib import Path
 
 MSYS2_URL = 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe'
+# Optional download mirrors (the official servers are slow from mainland China). pacman still
+# falls back to the official servers listed after the mirror.
+MIRRORS = {'tuna': 'https://mirrors.tuna.tsinghua.edu.cn/msys2',
+           'ustc': 'https://mirrors.ustc.edu.cn/msys2'}
+MIRROR_MARK = '## Download mirror chosen in the DW8XL launcher (next line)'
 PACKAGES = ('git patch '
             'mingw-w64-clang-x86_64-toolchain mingw-w64-clang-x86_64-cmake mingw-w64-clang-x86_64-ninja '
             'mingw-w64-clang-x86_64-pkgconf mingw-w64-clang-x86_64-python '
@@ -48,8 +53,9 @@ def stream(args, log, env=None, cwd=None):
 
 
 class Toolchain:
-    def __init__(self, root):
+    def __init__(self, root, mirror=''):
         self.root = Path(root)            # .../msys64
+        self.mirror = MIRRORS.get(mirror, '')
 
     @property
     def clang_bin(self):
@@ -70,8 +76,9 @@ class Toolchain:
             parent.mkdir(parents=True, exist_ok=True)
             archive = parent / 'msys2-base.sfx.exe'
             progress('下载 MSYS2 …')
-            log(f'Downloading {MSYS2_URL}')
-            with urllib.request.urlopen(MSYS2_URL, timeout=60) as response, open(archive, 'wb') as out:
+            url = f'{self.mirror}/distrib/msys2-x86_64-latest.sfx.exe' if self.mirror else MSYS2_URL
+            log(f'Downloading {url}')
+            with urllib.request.urlopen(url, timeout=60) as response, open(archive, 'wb') as out:
                 total = int(response.headers.get('Content-Length') or 0)
                 done = 0
                 while chunk := response.read(1 << 20):
@@ -84,6 +91,7 @@ class Toolchain:
             archive.unlink(missing_ok=True)
             progress('初始化 MSYS2 …')
             self.bash('true', log)                         # first start: keyring, home folder
+        self.set_mirror(log)
         # pacman's signing keyring: the first interactive start makes it, a headless one does not.
         progress('初始化软件包密钥 …')
         self.bash('[ -d /etc/pacman.d/gnupg ] || { pacman-key --init && pacman-key --populate; }', log)
@@ -94,6 +102,22 @@ class Toolchain:
         self.bash('pacman -S --needed --noconfirm --disable-download-timeout ' + ' '.join(PACKAGES), log)
         if not self.ready():
             raise BuildError('工具链安装不完整')
+
+    def set_mirror(self, log):
+        """Puts the chosen mirror first in pacman's server lists (or removes it again). The line
+        is marked by a comment line above it: pacman reads no comment after a Server URL."""
+        for name, path in (('mirrorlist.mingw', '/mingw/$repo/'), ('mirrorlist.msys', '/msys/$arch/')):
+            file = self.root / 'etc' / 'pacman.d' / name
+            if not file.is_file():
+                continue
+            lines = file.read_text(encoding='utf-8').splitlines()
+            while MIRROR_MARK in lines:
+                del lines[lines.index(MIRROR_MARK):lines.index(MIRROR_MARK) + 2]
+            if self.mirror:
+                lines[0:0] = [MIRROR_MARK, f'Server = {self.mirror}{path}']
+            file.write_text('\n'.join(lines) + '\n', encoding='utf-8', newline='\n')
+        if self.mirror:
+            log(f'pacman mirror: {self.mirror}')
 
 
 def unpack_source(archive, target, log):
