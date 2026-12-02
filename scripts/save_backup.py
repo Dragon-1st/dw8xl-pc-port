@@ -83,3 +83,71 @@ def restore(user_dir, name, now=None):
     _prune(user_dir)
     return safety
 
+
+
+# Saves from shadPS4 (<shadPS4 user>/savedata/<user id>/<title id>/<dir name>/): the game's
+# files plus shadPS4's own sce_sys/ (param.sfo, icon0.png). Copied whole, the game could load
+# them but not save again (reported on GitHub, issue #3); only the game's files are copied
+# here, and the runtime's metadata (<dir name>.sce_sys/param.bin, icon0.png) is made from
+# shadPS4's.
+PARAM_SIZE = 1328  # OrbisSaveDataParam (src/runtime_savedata.c)
+SHADPS4_SKIP = {'sce_sys', 'save.dat'}
+
+
+def shadps4_saves(source):
+    """Save folders under `source`: itself when it holds files, else its subfolders."""
+    source = Path(source)
+
+    def is_save(folder):
+        return any(p.is_file() and p.name.lower() not in SHADPS4_SKIP for p in folder.iterdir())
+    if not source.is_dir():
+        return []
+    if is_save(source):
+        return [source]
+    return sorted(p for p in source.iterdir() if p.is_dir() and not p.name.endswith('.sce_sys') and is_save(p))
+
+
+def _param_from_sfo(sfo_path):
+    import struct
+    param = bytearray(PARAM_SIZE)
+    try:
+        from prepare import sfo
+        values = sfo(sfo_path.read_bytes())
+    except Exception:  # noqa: BLE001  (missing or damaged: an empty param, as a new save)
+        return bytes(param)
+
+    def put(offset, size, key):
+        text = str(values.get(key, '')).encode('utf-8')[:size - 1]
+        param[offset:offset + len(text)] = text
+    put(0, 128, 'MAINTITLE')
+    put(128, 128, 'SUBTITLE')
+    put(256, 1024, 'DETAIL')
+    user_param = values.get('SAVEDATA_LIST_PARAM', 0)
+    struct.pack_into('<I', param, 1280, user_param if isinstance(user_param, int) else 0)
+    return bytes(param)
+
+
+def import_shadps4(user_dir, source, title_id, profile='1', now=None):
+    """Copies shadPS4 saves into <user_dir>/savedata/<profile>/<title_id>; backs up first.
+
+    Returns (imported folder names, backup folder or None)."""
+    saves = shadps4_saves(source)
+    if not saves:
+        raise ValueError('该文件夹里没有找到存档')
+    safety = backup(user_dir, now)
+    target_root = Path(user_dir) / 'savedata' / profile / title_id
+    names = []
+    for save in saves:
+        target = target_root / save.name
+        meta = target_root / f'{save.name}.sce_sys'
+        target.mkdir(parents=True, exist_ok=True)
+        for item in save.iterdir():
+            if item.is_file() and item.name.lower() not in SHADPS4_SKIP:
+                shutil.copy2(item, target / item.name)
+        meta.mkdir(parents=True, exist_ok=True)
+        (meta / 'param.bin').write_bytes(_param_from_sfo(save / 'sce_sys' / 'param.sfo'))
+        icon = save / 'sce_sys' / 'icon0.png'
+        if icon.is_file():
+            shutil.copy2(icon, meta / 'icon0.png')
+        names.append(save.name)
+    return names, safety

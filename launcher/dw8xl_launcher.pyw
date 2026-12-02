@@ -445,6 +445,7 @@ class Launcher(tk.Tk):
         links.grid(row=3, column=0, columnspan=2, sticky='w', pady=8)
         ttk.Button(links, text='打开数据文件夹', command=lambda: open_path(DATA)).pack(side='left')
         ttk.Button(links, text='清除着色器缓存', command=self.clear_shader_cache).pack(side='left', padx=6)
+        ttk.Button(links, text='导入 shadPS4 存档…', command=self.import_shadps4_saves).pack(side='left')
         for name in ('LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md'):
             path = next((p for p in (APP / name, RUNTIME / name) if p.is_file()), None)
             if path:
@@ -781,6 +782,41 @@ class Launcher(tk.Tk):
             open_path(LOG)
         else:
             messagebox.showinfo(TITLE, '还没有日志。')
+
+    def import_shadps4_saves(self):
+        import save_backup
+        source = filedialog.askdirectory(
+            title=r'选择 shadPS4 的存档文件夹（…\savedata\1\CUSA00159，或其中的 SAVEDATA00）')
+        if not source:
+            return
+        saves = save_backup.shadps4_saves(source)
+        if not saves:
+            messagebox.showerror(TITLE, '这个文件夹里没有找到存档。\n\n'
+                                        r'请选 shadPS4 的 user\savedata\1\CUSA00159 文件夹，'
+                                        '或其中的存档文件夹（里面有 APP.BIN）。')
+            return
+        try:
+            title_id = game_info(self.cfg['game_dir'])[0] if self.cfg['game_dir'] else 'CUSA00159'
+        except Exception:  # noqa: BLE001
+            title_id = 'CUSA00159'
+        savedata = DATA / 'user' / 'savedata'
+        profiles = sorted(p.name for p in savedata.iterdir() if p.is_dir()) if savedata.is_dir() else []
+        profile = '1' if '1' in profiles or not profiles else profiles[0]
+        target = savedata / profile / title_id
+        names = '、'.join(p.name for p in saves)
+        same = '、'.join(p.name for p in saves if (target / p.name).exists())
+        warning = (f'\n\n这些存档会被替换：{same}'
+                   r'（替换前会自动备份到 UserData\user\savedata_backups）。') if same else ''
+        if not messagebox.askokcancel(TITLE, f'把 shadPS4 存档 {names} 导入 {title_id}？{warning}'):
+            return
+        try:
+            imported, backup = save_backup.import_shadps4(DATA / 'user', source, title_id, profile)
+        except Exception as error:  # noqa: BLE001
+            messagebox.showerror(TITLE, f'导入失败：{error}')
+            return
+        note = f'\n原有存档已备份到 {backup}' if backup else ''
+        messagebox.showinfo(TITLE, '已导入：' + '、'.join(imported) + note)
+        self.v['task'].set('shadPS4 存档已导入')
 
     def clear_shader_cache(self):
         import shutil
