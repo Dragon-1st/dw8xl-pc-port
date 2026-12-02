@@ -433,6 +433,21 @@ def main():
             names += [n for n in patches.default_enabled(mod_patch_files, profile[2]) if n not in names]
             # dw8xl.ini decides the resolution and frame rate patches (in-game menu, launcher).
             names = graphics_options.patch_names(names, graphics)
+            # DW8XL (patches/DW8XL.xml): wider sizes of 1080 lines only (21:9, 32:9). The GPU stretches
+            # the game's 16:9 scene viewports to them and centers its 16:9 HUD and menus
+            # (SANCTUARY_WIDE_VIEWPORT, below); other sizes are not supported.
+            dw8_wide = None
+            dw8 = profile[3].startswith('Dynasty Warriors 8')
+            if dw8:
+                # The in-game menu offers 2560x1080 (game_profiles) and 32:9 too.
+                if '3840x1080' not in extra_resolutions:
+                    extra_resolutions = extra_resolutions + ['3840x1080']
+                    env['SANCTUARY_EXTRA_RESOLUTIONS'] = ';'.join(extra_resolutions)
+                size = graphics_options.resolution_size(graphics['render_resolution'])
+                if size and size[1] == 1080 and size[0] > 1920:
+                    dw8_wide = size[0]
+                else:
+                    names = [n for n in names if not n.startswith(graphics_options.RESOLUTION_PREFIX)]
             # Diablo III: the frame rate (Graphics > Frame rate) is the game's own frame limiter.
             names = [n for n in names if not n.startswith(graphics_options.LIMITER_PREFIX)]
             limiter = graphics_options.limiter_patch(
@@ -456,6 +471,9 @@ def main():
                 names, ini, graphics['render_resolution'], env.get('SANCTUARY_NEO') == '1')
             names = graphics_options.coop_effects_names(names, ini)
             names = graphics_options.pc_camera_zoom_names(names, ini)
+            # DW8XL: dw8xl.ini camera_distance (launcher Display page) pulls the battle camera back.
+            names = graphics_options.camera_distance_names(
+                names, graphics_options.read_ini(env['SANCTUARY_CONFIG']) if dw8 else {})
             available = patches.available_patches(patch_xml, profile[2])
             frame_rates = any(n.startswith(graphics_options.FPS_PREFIX) for n in available)
             # Diablo III's 200 FPS: the game's second limiter, which follows the limiter chosen above.
@@ -495,6 +513,8 @@ def main():
             dmem, vblank = patch_requirements(patch_xml, status.get('applied', []), profile[2], patch_values)
             # By the choices' names ("Frame Limiter - 120 FPS"), as before the values were parameters.
             applied = [chosen_as.get(n, n) for n in status.get('applied', [])]
+            if dw8_wide and graphics_options.RESOLUTION_PATCH in status.get('applied', []):
+                env.setdefault('SANCTUARY_WIDE_VIEWPORT', f'1920:{dw8_wide}')
             engine_fps = graphics_options.applied_engine_fps(applied)
             # Graphics > V-Sync (dw8xl.ini vertical_sync): the profile keeps it off otherwise.
             if diablo3 and 'SANCTUARY_VSYNC' not in caller_env:

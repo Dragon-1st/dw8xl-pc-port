@@ -535,7 +535,8 @@ GAMES=[({'CUSA07671','CUSA05670'},PATCHES_DIR/'WipEout_Omega_Collection.xml','01
         'WipEout Omega Collection'),
        ({'CUSA00068','CUSA00006','CUSA00004'},PATCHES_DIR/'Knack.xml','01.10','Knack'),
        ({'CUSA00243','CUSA00242','CUSA00434','CUSA00433'},PATCHES_DIR/'Diablo_III.xml','01.47',
-        'Diablo III')]
+        'Diablo III'),
+       ({'CUSA00159'},PATCHES_DIR/'DW8XL.xml','01.00','Dynasty Warriors 8: Xtreme Legends')]
 # The builds the built-in Address values and third-party patch files are written for (Knack 1.00,
 # Niko's shadPS4 resolution patches, #12, and 1.10; the first is the base port's).
 REFERENCE_SHA256='d85c8135d330c3b601bf5dc3f1dd86bd6119fb8a9fce372bed2c9785f9a79299'

@@ -1,0 +1,99 @@
+<?xml version="1.0"?>
+<!-- Dynasty Warriors 8: Xtreme Legends (CUSA00159 1.00; 1.03/1.04 when the code matches): render size.
+     Found for the DW8XL port (GitHub #4, ultrawide). The engine (KTGL) keeps its screen size in the
+     graphics device ([device+0x37e8] width, [+0x37ec] height), copied at device creation (eboot
+     0xb2908b) from the configuration the game fills at 0x91ae35 (1920x1080, a second size at
+     0x91ae85). The post-process chain sizes its targets from it (scale x screen size, 0xbd85a6).
+     Other screen-sized targets have the size as immediates: the three display buffers (0x6a0889...),
+     the G-buffer (0x6e501c, five targets) and three more (0x9706f6). The cameras' aspect ratio is a
+     float 16:9 at [camera+0x1cc] (four constructors, 0x72c952...).
+     EXPERIMENTAL: not every screen-sized target or 2D layout follows yet. -->
+<Patch>
+    <TitleID>
+        <ID>CUSA00159</ID>
+    </TitleID>
+    <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Resolution Patch" Params="render_width render_height render_aspect camera_aspect small_fonts big_heap" Note="Renders at render_width x render_height (experimental); camera_aspect also writes the cameras' aspect ratio (render_aspect, width / height)." Author="DW8XL Port" PatchVer="0.1" AppVer="01.00" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x00d1ae3b" Value="{param:render_width:u32}" Pattern="6f 84 05 00 48 8d 5d 90 c7 85 38 ff ff ff 80 07 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00d1ae45" Value="{param:render_height:u32}" Pattern="38 ff ff ff 80 07 00 00 c7 85 3c ff ff ff 38 04 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00d1ae8b" Value="{param:render_width:u32}" Pattern="54 ff ff ff 00 00 00 00 c7 85 58 ff ff ff 80 07 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00d1ae95" Value="{param:render_height:u32}" Pattern="58 ff ff ff 80 07 00 00 c7 85 5c ff ff ff 38 04 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00aa088a" Value="{param:render_width:u32}" Pattern="3e c7 04 24 00 00 00 00 be 80 07 00 00 ba 38 04 00 00" At="9"/>
+            <Line Type="bytes" Address="0x00aa088f" Value="{param:render_height:u32}" Pattern="3e c7 04 24 00 00 00 00 be 80 07 00 00 ba 38 04 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00aa08cc" Value="{param:render_width:u32}" Pattern="3e c7 04 24 01 00 00 00 be 80 07 00 00 ba 38 04 00 00 b9 01 00 00 00 41 b8 03 00 00 00 45 31 c9 e8 28" At="9"/>
+            <Line Type="bytes" Address="0x00aa08d1" Value="{param:render_height:u32}" Pattern="3e c7 04 24 01 00 00 00 be 80 07 00 00 ba 38 04 00 00 b9 01 00 00 00 41 b8 03 00 00 00 45 31 c9 e8 28" At="14"/>
+            <Line Type="bytes" Address="0x00aa090f" Value="{param:render_width:u32}" Pattern="3e c7 04 24 01 00 00 00 be 80 07 00 00 ba 38 04 00 00 b9 01 00 00 00 41 b8 03 00 00 00 45 31 c9 e8 e5" At="9"/>
+            <Line Type="bytes" Address="0x00aa0914" Value="{param:render_height:u32}" Pattern="3e c7 04 24 01 00 00 00 be 80 07 00 00 ba 38 04 00 00 b9 01 00 00 00 41 b8 03 00 00 00 45 31 c9 e8 e5" At="14"/>
+            <Line Type="bytes" Address="0x00ae501d" Value="{param:render_width:u32}" Pattern="e8 57 2c 32 00 48 89 df be 80 07 00 00 ba 38 04 00 00" At="9"/>
+            <Line Type="bytes" Address="0x00ae5022" Value="{param:render_height:u32}" Pattern="e8 57 2c 32 00 48 89 df be 80 07 00 00 ba 38 04 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00d706f7" Value="{param:render_width:u32}" Pattern="84 b6 00 00 00 48 89 df be 80 07 00 00 ba 38 04 00 00" At="9"/>
+            <Line Type="bytes" Address="0x00d706fc" Value="{param:render_height:u32}" Pattern="84 b6 00 00 00 48 89 df be 80 07 00 00 ba 38 04 00 00" At="14"/>
+            <Line Type="bytes" Address="0x00b2c958" Value="{param:render_aspect:f32}" Pattern="ec 02 00 00 00 00 87 44 c7 80 cc 01 00 00 39 8e e3 3f c6 80 00 03 00 00 01 e8" At="14" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b2cc5a" Value="{param:render_aspect:f32}" Pattern="ec 02 00 00 00 00 87 44 c7 80 cc 01 00 00 39 8e e3 3f c6 80 00 03 00 00 01 5d" At="14" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b2d8c0" Value="{param:render_aspect:f32}" Pattern="ec 02 00 00 00 00 87 44 c7 83 cc 01 00 00 39 8e e3 3f" At="14" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b3d043" Value="{param:render_aspect:f32}" Pattern="ec 02 00 00 00 00 87 44 c7 80 cc 01 00 00 39 8e e3 3f c6 80 00 03 00 00 01 4c" At="14" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00817640" Value="{param:render_width:f32}" Pattern="01 f6 c7 85 48 af ff ff 00 00 f0 44 c7 85 4c af" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00818bf0" Value="{param:render_width:f32}" Pattern="c0 48 8d 04 80 49 8d b4 84 a4 00 00 00 c7 45 c8 00 00 f0 44 c7 45 cc 00 00 87 44 49 8b 96 80 00" At="16" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00821c95" Value="{param:render_width:f32}" Pattern="01 c6 c7 85 48 af ff ff 00 00 f0 44 c7 85 4c af" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00822db0" Value="{param:render_width:f32}" Pattern="c0 48 8d 04 80 49 8d b4 84 a4 00 00 00 c7 45 c8 00 00 f0 44 c7 45 cc 00 00 87 44 49 8b 56 08 48" At="16" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00956d10" Value="{param:render_width:f32}" Pattern="00 00 c7 83 f0 99 00 00 00 00 f0 44 c7 83 f4 99" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00956dcd" Value="{param:render_width:f32}" Pattern="00 00 c7 83 38 9a 00 00 00 00 f0 44 c7 83 3c 9a" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b56ffc" Value="{param:render_width:f32}" Pattern="00 00 c7 87 68 0f 00 00 00 00 f0 44 c7 87 6c 0f" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b57172" Value="{param:render_width:f32}" Pattern="00 00 c7 83 e8 0f 00 00 00 00 f0 44 c7 83 ec 0f" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b5adb4" Value="{param:render_width:f32}" Pattern="00 00 c7 87 f0 00 00 00 00 00 f0 44 c7 87 f4 00" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b89baf" Value="{param:render_width:f32}" Pattern="00 00 c7 83 c8 a4 00 00 00 00 f0 44 c7 83 cc a4" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b89c30" Value="{param:render_width:f32}" Pattern="00 00 c7 87 c8 a4 00 00 00 00 f0 44 c7 87 cc a4" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b8a160" Value="{param:render_width:f32}" Pattern="34 00 00 00 00 c7 46 38 00 00 f0 44 c7 46 3c 00" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00c149c8" Value="{param:render_width:f32}" Pattern="00 00 c7 83 e8 2a 01 00 00 00 f0 44 b8 ff 00 ff" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00c4d6a2" Value="{param:render_width:f32}" Pattern="00 00 c7 81 d0 00 00 00 00 00 f0 44 c7 81 d4 00" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00c61b9a" Value="{param:render_width:f32}" Pattern="00 00 c7 87 c8 00 00 00 00 00 f0 44 c7 87 cc 00" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00c6953c" Value="{param:render_width:f32}" Pattern="41 c7 84 24 d0 00 00 00 00 00 f0 44 41 c7 84 24" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d11e35" Value="{param:render_width:f32}" Pattern="00 00 c7 83 30 8d 00 00 00 00 f0 44 c7 83 34 8d" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d21f44" Value="{param:render_width:f32}" Pattern="00 00 c7 83 78 0e 00 00 00 00 f0 44 c7 83 7c 0e" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d22067" Value="{param:render_width:f32}" Pattern="00 00 c7 83 c0 17 00 00 00 00 f0 44 c7 83 c4 17" At="8" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d69a82" Value="{param:render_width:f32}" Pattern="00 00 00 00 c7 83 64 02 00 00 00 00 00 00 c7 83 68 02 00 00 00 00 f0 44 c7 83 6c 02 00 00 00 00 87 44 c5 f8 29 8b 30 02" At="20" Optional="true" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b56ef1" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00b580a8" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d69c6c" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x00d6a197" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011d3bb8" Value="{param:render_width:u32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011d3bd8" Value="{param:render_width:u32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011ddc64" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011ddc80" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011ddca4" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011ddcc0" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x011ddd14" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0133d05c" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0133d1c8" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x01349ec4" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134cd24" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134e008" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134f628" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134fc2c" Value="{param:render_width:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x01349ea8" Value="{param:render_aspect:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134fa74" Value="{param:render_aspect:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134fa8c" Value="{param:render_aspect:f32}" If="camera_aspect"/>
+            <Line Type="bytes" Address="0x0134faa0" Value="{param:render_aspect:f32}" If="camera_aspect"/>
+        </PatchList>
+        <Presets>
+            <Preset Name="Resolution Patch - 2560x1080" render_width="2560" render_height="1080" render_aspect="2.370370388031006" camera_aspect="1" small_fonts="0" big_heap="0"/>
+            <Preset Name="Resolution Patch - 3440x1440" render_width="3440" render_height="1440" render_aspect="2.3888888359069824" camera_aspect="1" small_fonts="0" big_heap="0"/>
+        </Presets>
+    </Metadata>
+    <!-- Camera distance (GitHub #4; the PC release's zmod has the same setting). The battle camera's
+         settings are a table at 0x146b2e0 that the game fills at startup (eboot 0x9739ed): standard
+         and blocking (guard) cameras, each nearest distance 450, farthest 500, height 130, ..., pitch
+         -14 degrees (blocking 0). The patch writes the two distances of both. -->
+    <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Camera Distance" Params="camera_near camera_far" Note="The battle camera's distance: nearest camera_near and farthest camera_far (the game's 450 and 500), for the standard and the blocking camera (dw8xl.ini camera_distance, run.py)." Author="DW8XL Port" PatchVer="0.1" AppVer="01.00" AppElf="eboot.bin" isEnabled="false">
+        <PatchList>
+            <Line Type="bytes" Address="0x00d739f6" Value="{param:camera_near:f32}" Pattern="c7 02 00 00 e1 43 c7 42 04 00 00 fa 43" At="2"/>
+            <Line Type="bytes" Address="0x00d739fd" Value="{param:camera_far:f32}" Pattern="c7 02 00 00 e1 43 c7 42 04 00 00 fa 43" At="9"/>
+            <Line Type="bytes" Address="0x00d73a35" Value="{param:camera_near:f32}" Pattern="c7 42 1c 00 00 e1 43 c7 42 20 00 00 fa 43" At="3"/>
+            <Line Type="bytes" Address="0x00d73a3c" Value="{param:camera_far:f32}" Pattern="c7 42 1c 00 00 e1 43 c7 42 20 00 00 fa 43" At="10"/>
+        </PatchList>
+        <Presets>
+            <Preset Name="Camera Distance - 125%" camera_near="562.5" camera_far="625"/>
+            <Preset Name="Camera Distance - 150%" camera_near="675" camera_far="750"/>
+        </Presets>
+    </Metadata>
+</Patch>

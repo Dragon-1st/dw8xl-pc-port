@@ -12,6 +12,7 @@ The packaged exe also runs the game scripts, so a release needs no Python instal
 
 SPDX-License-Identifier: GPL-2.0-or-later
 """
+import collections
 import json
 import os
 import queue
@@ -61,6 +62,7 @@ TITLE = 'DW8XL Port'
 CONFIG = DATA / 'launcher.json'
 INI = DATA / 'dw8xl.ini'
 LOG = DATA / 'run.log'
+BUILD_LOG = DATA / 'build.log'   # the Build page's output of the last build (GitHub #5)
 TITLE_IDS = ('CUSA00159',)       # tested: HK / Asia, Chinese
 TOOLCHAIN = DATA / 'toolchain' / 'msys64'
 BUILD_DIR = DATA / 'build' / 'source'
@@ -72,11 +74,18 @@ DEFAULTS = {'game_dir': '', 'update_dir': '', 'use_update': False, 'gamma': 1.0,
             'mirror': ''}
 INI_DEFAULTS = {'display_mode': 'windowed', 'anisotropy': '16', 'fxaa': '0', 'rcas': '0',
                 'rcas_strength': '75', 'show_fps': '0', 'vibration': '100', 'mouse_lock': '0',
-                'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1'}
+                'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1',
+                'render_resolution': 'native', 'camera_distance': '100'}
 TEMPORAL_AA = [('off', '关'), ('fsr3', 'FSR 3'), ('dlss', 'DLSS（NVIDIA RTX）')]
 MIRRORS = [('', '官方源'), ('tuna', '清华 TUNA 镜像'), ('ustc', '中科大 USTC 镜像')]   # scripts/toolchain.py
 DISPLAY_MODES = [('windowed', '窗口'), ('borderless', '无边框全屏'), ('fullscreen', '独占全屏')]
 ANISOTROPY = ['0', '2', '4', '8', '16']
+# dw8xl.ini render_resolution: the wide sizes patches/DW8XL.xml supports (1080 lines; run.py).
+ASPECTS = [('native', '16:9（1920×1080）'), ('2560x1080', '21:9 超宽（2560×1080）'),
+           ('3840x1080', '32:9 超宽（3840×1080）')]
+# dw8xl.ini camera_distance: percent of the game's battle camera distance (Camera Distance patch).
+CAMERA_DISTANCES = [('100', '默认'), ('115', '115%'), ('130', '130%'), ('150', '150%'), ('175', '175%'),
+                    ('200', '200%')]
 
 # Keyboard rows: (PS4 button, action in DW8XL).
 KEY_ROWS = [
@@ -242,6 +251,8 @@ class Launcher(tk.Tk):
         ini = {**INI_DEFAULTS, **{k: v for k, v in read_ini().items() if k in INI_DEFAULTS}}
         self.events = queue.Queue()
         self.busy = False
+        self.build_file = None
+        self.build_tail = collections.deque(maxlen=12)
         self.v = {
             'game_dir': tk.StringVar(value=self.cfg['game_dir']),
             'update_dir': tk.StringVar(value=self.cfg['update_dir']),
@@ -259,6 +270,10 @@ class Launcher(tk.Tk):
             'rcas_strength': tk.IntVar(value=int(ini['rcas_strength'] or 75)),
             'vibration': tk.IntVar(value=int(ini['vibration'] or 100)),
             'mouse_lock': tk.BooleanVar(value=ini['mouse_lock'] == '1'),
+            # A size the list has not got (set by hand) is shown as it is and kept.
+            'aspect': tk.StringVar(value=dict(ASPECTS).get(ini['render_resolution'], ini['render_resolution'])),
+            'camera_distance': tk.StringVar(value=dict(CAMERA_DISTANCES).get(ini['camera_distance'],
+                                                                              ini['camera_distance'])),
             'perf_stats': tk.BooleanVar(value=bool(self.cfg['perf_stats'])),
             'shared_memory': tk.BooleanVar(value=bool(self.cfg['shared_memory'])),
             'diagnostics': tk.BooleanVar(value=bool(self.cfg['diagnostics'])),
@@ -375,7 +390,13 @@ class Launcher(tk.Tk):
         self.row(page, 8, '人物运动矢量', ttk.Checkbutton(
             page, variable=self.v['object_motion'],
             text='告诉 FSR 3 / DLSS 每个人物怎么移动（减少人群中的闪烁和拖影）；画面异常时可关闭'))
-        self.note(page, 9, '游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
+        self.row(page, 9, '画面比例', ttk.Combobox(page, textvariable=self.v['aspect'], state='readonly', width=24,
+                                               values=[n for _, n in ASPECTS]))
+        self.row(page, 10, '镜头距离', ttk.Combobox(page, textvariable=self.v['camera_distance'], state='readonly',
+                                                width=8, values=[n for _, n in CAMERA_DISTANCES]))
+        self.note(page, 11, '超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。'
+                            '镜头距离：战斗中镜头离人物的远近（实验性）。两项都在下次启动游戏时生效。')
+        self.note(page, 12, '游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
                            'Alt+F4 直接退出。')
 
     def page_keys(self, page):
@@ -531,6 +552,12 @@ class Launcher(tk.Tk):
 
     def log_build(self, line):
         self.events.put(('log', line))
+        # During a build also into BUILD_LOG, and the last lines for the error message.
+        if self.build_file:
+            self.build_file.write(line + '\n')
+            self.build_file.flush()
+            if not line.startswith('Traceback'):
+                self.build_tail.extend(part for part in line.splitlines() if part.strip())
 
     def pump(self):
         try:
@@ -641,8 +668,15 @@ class Launcher(tk.Tk):
         tc = toolchain.Toolchain(TOOLCHAIN, self.cfg['mirror'])
         self.build_bar.start(12)
         self.build_button.config(state='disabled')
+        self.build_tail.clear()
+        try:
+            self.build_file = open(BUILD_LOG, 'w', encoding='utf-8', errors='replace')
+        except OSError:
+            self.build_file = None
+        place = str(DATA.resolve())
 
         def work():
+            self.log_build(f'DW8XL Port build, data folder {place}')
             if not tc.ready():
                 tc.install(self.log_build, self.set_task)
             else:
@@ -660,9 +694,16 @@ class Launcher(tk.Tk):
             self.build_bar.stop()
             self.build_button.config(state='normal')
             self.refresh_build_status()
+            if self.build_file:
+                self.build_file.close()
+                self.build_file = None
             if error:
                 self.set_task('编译失败，见下方日志')
-                messagebox.showerror(TITLE, f'编译失败：{error}')
+                tail = '\n'.join(line[:160] for line in self.build_tail)
+                hint = ('\n\n提示：文件夹路径含有空格或非英文字符，编译工具可能无法处理，'
+                        r'请把整个文件夹移到例如 D:\Games\DW8XL 后重试。') if (' ' in place or not place.isascii()) else ''
+                messagebox.showerror(TITLE, f'编译失败：{error}\n\n最后的输出：\n{tail}{hint}\n\n'
+                                            f'完整日志：{BUILD_LOG}\n反馈问题时请附上这个文件。')
             else:
                 self.set_task('运行时已编译并安装')
                 messagebox.showinfo(TITLE, '运行时已编译并安装。')
@@ -701,7 +742,10 @@ class Launcher(tk.Tk):
                    'mouse_lock': int(self.v['mouse_lock'].get()),
                    'temporal_aa': temporal_aa,
                    'frame_generation': int(self.v['frame_gen'].get() and temporal_aa != 'off'),
-                   'object_motion': int(self.v['object_motion'].get())})
+                   'object_motion': int(self.v['object_motion'].get()),
+                   'render_resolution': {n: k for k, n in ASPECTS}.get(self.v['aspect'].get(), self.v['aspect'].get()),
+                   'camera_distance': {n: k for k, n in CAMERA_DISTANCES}.get(self.v['camera_distance'].get(),
+                                                                             self.v['camera_distance'].get())})
         self.v['task'].set('设置已保存')
 
     def environment(self):

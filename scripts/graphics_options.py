@@ -66,6 +66,11 @@ COOP_EFFECTS = 'Local Co-op Full Effects'
 # Diablo III: dw8xl.ini pc_camera_zoom pulls the camera back to about the PC distance (1.47/1.46: a view
 # dolly; 1.25 and 1.00: the PC version's default, Retro and wide camera observers).
 PC_CAMERA_ZOOM = 'PC Camera Zoom'
+# Dynasty Warriors 8: dw8xl.ini camera_distance (percent of the game's own, 100 = unchanged) pulls the
+# battle camera back ("Camera Distance - 125%", patches/DW8XL.xml).
+CAMERA_DISTANCE_PATCH = 'Camera Distance'
+CAMERA_DISTANCE_RANGE = (50, 300)
+GAME_CAMERA_DISTANCE = (450.0, 500.0)
 
 # Diablo III's parameterised patches (patches/Diablo_III.xml, Params=): one patch per setting whose values
 # come from the choice. Their Presets carry the names of the former one-entry-per-value patches, which
@@ -334,6 +339,36 @@ def resolution_values(name):
             'big_heap': '1' if width * height > 1600 * 900 else '0'}
 
 
+def camera_distance(ini):
+    """dw8xl.ini camera_distance: a whole percent within CAMERA_DISTANCE_RANGE, else 100."""
+    value = ini.get('camera_distance', '100').strip().rstrip('%')
+    if not value.isdigit():
+        return 100
+    low, high = CAMERA_DISTANCE_RANGE
+    return int(value) if low <= int(value) <= high else 100
+
+
+def camera_distance_percent(name):
+    """The percent of a "Camera Distance - <n>%" name, or None."""
+    prefix = f'{CAMERA_DISTANCE_PATCH} - '
+    value = name[len(prefix):].rstrip('%') if name.startswith(prefix) and name.endswith('%') else ''
+    return int(value) if value.isdigit() else None
+
+
+def camera_distance_values(name):
+    """The Camera Distance values of a "Camera Distance - <n>%" name: the game's nearest and farthest
+    distances times n / 100."""
+    scale = camera_distance_percent(name) / 100
+    return {'camera_near': f'{GAME_CAMERA_DISTANCE[0] * scale:g}', 'camera_far': f'{GAME_CAMERA_DISTANCE[1] * scale:g}'}
+
+
+def camera_distance_names(names, ini):
+    """The patch list with the Camera Distance patch of dw8xl.ini camera_distance (none at 100)."""
+    names = [n for n in names if not n.startswith(CAMERA_DISTANCE_PATCH)]
+    percent = camera_distance(ini)
+    return names if percent == 100 else names + [f'{CAMERA_DISTANCE_PATCH} - {percent}%']
+
+
 def reflection_values(name):
     """The reflection size values of a "PC Render Targets - Reflection <w>x<h>" name."""
     width, height = name.rsplit(' ', 1)[1].split('x')
@@ -342,7 +377,8 @@ def reflection_values(name):
 
 VALUE_FORMULAS = ((f'{LIMITER_PREFIX} - ', LIMITER_PATCH, limiter_values),
                   (f'{RESOLUTION_PREFIX} - ', RESOLUTION_PATCH, lambda name: resolution_values(name.split(' - ', 1)[1])),
-                  (f'{REFLECTION_PATCH} ', REFLECTION_PATCH, reflection_values))
+                  (f'{REFLECTION_PATCH} ', REFLECTION_PATCH, reflection_values),
+                  (f'{CAMERA_DISTANCE_PATCH} - ', CAMERA_DISTANCE_PATCH, camera_distance_values))
 
 
 def with_values(names, presets):
@@ -377,6 +413,9 @@ def free_value_patch(name, presets):
     prefix = f'{RESOLUTION_PREFIX} - '
     if name.startswith(prefix) and custom_resolution(name[len(prefix):]) and RESOLUTION_PATCH in patches:
         return RESOLUTION_PATCH
+    percent = camera_distance_percent(name)
+    if percent is not None and CAMERA_DISTANCE_RANGE[0] <= percent <= CAMERA_DISTANCE_RANGE[1]             and CAMERA_DISTANCE_PATCH in patches:
+        return CAMERA_DISTANCE_PATCH
     # The reflection at half a free render size (render_target_names, reflection_size).
     prefix = f'{REFLECTION_PATCH} '
     size = name[len(prefix):].split('x') if name.startswith(prefix) else ()

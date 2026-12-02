@@ -4039,7 +4039,8 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 }
 
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
-    UpdateViewportScissorState();
+    const auto* vs = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Vertex)] : nullptr;
+    UpdateViewportScissorState(vs ? vs->pgm_hash : 0);
     UpdateDepthStencilState();
     UpdatePrimitiveState(is_indexed);
     UpdateRasterizationState();
@@ -4052,9 +4053,29 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
 }
 
-void Rasterizer::UpdateViewportScissorState() const {
-    const auto& regs = Regs();
+namespace {
+// DW8XL's 2D (HUD, menus): laid out in the native 1920 pixels whatever the viewport.
+constexpr u64 Dw8SpriteVs = 0x0c2125dfca8dd184ULL;
+struct WideViewportSizes {
+    float from = 0.0f, to = 0.0f;
+};
+const WideViewportSizes& WideViewport() {
+    static const WideViewportSizes sizes = [] {
+        WideViewportSizes out;
+        if (const char* v = std::getenv("SANCTUARY_WIDE_VIEWPORT")) {
+            unsigned from = 0, to = 0;
+            if (std::sscanf(v, "%u:%u", &from, &to) == 2 && from && to > from) {
+                out = {float(from), float(to)};
+            }
+        }
+        return out;
+    }();
+    return sizes;
+}
+} // namespace
 
+void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
+    const auto& regs = Regs();
     const auto combined_scissor_value_tl = [](s16 scr, s16 win, s16 gen, s16 win_offset) {
         return std::max({scr, s16(win + win_offset), s16(gen + win_offset)});
     };
@@ -4102,6 +4123,7 @@ void Rasterizer::UpdateViewportScissorState() const {
         const auto zscale = vp_ctl.zscale_enable ? vp.zscale : 1.f;
 
         vk::Viewport viewport{};
+        s16 wide_shift = 0;
 
         // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_pipeline_graphics.c#L688-689
         // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_cmd_buffer.c#L3103-3109
@@ -4127,11 +4149,37 @@ void Rasterizer::UpdateViewportScissorState() const {
             // window range [0..16383, 0..16383] and setting the viewport to its size.
             viewport.x = 0.f;
             viewport.y = 0.f;
+            // sanctuary (SANCTUARY_WIDE_VIEWPORT): 2D in screen coordinates within the native
+            // width, centered like the 2D with viewports below.
+            if (const auto& wide = WideViewport(); wide.from &&
+                (regs.screen_scissor.bottom_right_x <= s16(wide.from) || vs_hash == Dw8SpriteVs) &&
+                regs.color_buffers[0].Pitch() >= u32(wide.to)) {
+                wide_shift = s16((wide.to - wide.from) / 2);
+                viewport.x = float(wide_shift);
+            }
             viewport.width = float(std::min<u32>(instance.GetMaxViewportWidth(), 16_KB));
             viewport.height = float(std::min<u32>(instance.GetMaxViewportHeight(), 16_KB));
         } else {
-            const auto xoffset = vp_ctl.xoffset_enable ? vp.xoffset : 0.f;
-            const auto xscale = vp_ctl.xscale_enable ? vp.xscale : 1.f;
+            auto xoffset = vp_ctl.xoffset_enable ? vp.xoffset : 0.f;
+            auto xscale = vp_ctl.xscale_enable ? vp.xscale : 1.f;
+            // sanctuary (DW8XL wide render sizes, SANCTUARY_WIDE_VIEWPORT=<native width>:<render
+            // width>): the game renders into targets of the patched width but keeps 16:9
+            // viewports. Scene draws (screen scissor at the full width) are stretched to it, with
+            // the cameras' patched aspect ratio; 2D draws (scissor within the native width: HUD,
+            // menus, movies) keep their size, centered.
+            if (const auto& wide = WideViewport(); wide.from) {
+                const bool native = std::abs(xscale * 2.0f - wide.from) < 0.5f;
+                const bool full = std::abs(xscale * 2.0f - wide.to) < 0.5f;
+                const bool sprite = vs_hash == Dw8SpriteVs;
+                if (native && !sprite && regs.screen_scissor.bottom_right_x >= wide.to) {
+                    xscale *= wide.to / wide.from;
+                    xoffset *= wide.to / wide.from;
+                } else if ((native || (full && sprite)) &&
+                           regs.color_buffers[0].Pitch() >= u32(wide.to)) {
+                    wide_shift = s16((wide.to - wide.from) / 2);
+                    xoffset += wide_shift;
+                }
+            }
             const auto yoffset = vp_ctl.yoffset_enable ? vp.yoffset : 0.f;
             const auto yscale = vp_ctl.yscale_enable ? vp.yscale : 1.f;
 
@@ -4146,7 +4194,11 @@ void Rasterizer::UpdateViewportScissorState() const {
         viewports.push_back(viewport);
 
         auto vp_scsr = scsr;
-        if (regs.mode_control.vport_scissor_enable) {
+        if (wide_shift) {
+            vp_scsr.top_left_x = s16(vp_scsr.top_left_x + wide_shift);
+            vp_scsr.bottom_right_x = s16(vp_scsr.bottom_right_x + wide_shift);
+        }
+        if (regs.mode_control.vport_scissor_enable && !wide_shift) {
             vp_scsr.top_left_x =
                 std::max(vp_scsr.top_left_x, s16(regs.viewport_scissors[i].top_left_x));
             vp_scsr.top_left_y =

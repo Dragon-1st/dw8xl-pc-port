@@ -428,6 +428,67 @@ static LONG fatal_exception(EXCEPTION_POINTERS *info) {
     TerminateProcess(GetCurrentProcess(),3);
     return EXCEPTION_CONTINUE_SEARCH;
 }
+/* SANCTUARY_TRACE_CALLS=0xb29d10,... (development, Windows): logs calls of guest functions that
+ * start with push %rbp: the arguments (rdi..r9, the first stack argument) and three return
+ * addresses (the caller's, then up the rbp chain). The push is replaced with int3 and done by
+ * the exception handler. SANCTUARY_TRACE_LIMIT: calls logged per function (default 12). */
+#define WIN_TRACE_MAX 32
+static uint64_t win_trace_offset[WIN_TRACE_MAX];
+static unsigned win_trace_hits[WIN_TRACE_MAX], win_trace_count, win_trace_limit=12;
+static void win_trace_install(void) {
+    const char *list=getenv("SANCTUARY_TRACE_CALLS");
+    if (!list || !*list) return;
+    const char *limit=getenv("SANCTUARY_TRACE_LIMIT");
+    if (limit) win_trace_limit=(unsigned)strtoul(limit,NULL,0);
+    while (*list && win_trace_count<WIN_TRACE_MAX) {
+        char *end;
+        uint64_t offset=strtoull(list,&end,16);
+        if (end==list) break;
+        if (offset<image_size && image[offset]==0x55) {
+            DWORD old;
+            VirtualProtect(image+offset,1,PAGE_EXECUTE_READWRITE,&old);
+            image[offset]=0xcc;
+            VirtualProtect(image+offset,1,old,&old);
+            FlushInstructionCache(GetCurrentProcess(),image+offset,1);
+            win_trace_offset[win_trace_count++]=offset;
+        } else {
+            printf("Call trace: 0x%" PRIx64 " does not start with push %%rbp, skipped\n",offset);
+        }
+        list=*end ? end+1 : end;
+    }
+    printf("Call trace: %u functions\n",win_trace_count);
+}
+static uint64_t win_trace_guest(uint64_t address) {
+    return address-(uintptr_t)image<image_size ? address-(uintptr_t)image : address;
+}
+static int win_trace_trap(CONTEXT *c) {
+    uint64_t offset=(uint64_t)(c->Rip-(uintptr_t)image);
+    for (unsigned i=0;i<win_trace_count;++i) {
+        if (win_trace_offset[i]!=offset) continue;
+        unsigned hit=__atomic_add_fetch(&win_trace_hits[i],1,__ATOMIC_RELAXED);
+        if (hit<=win_trace_limit) {
+            const uint64_t *stack=(const uint64_t *)c->Rsp, *frame=(const uint64_t *)c->Rbp;
+            uint64_t up1=0, up2=0;
+            if (frame && !IsBadReadPtr(frame,16)) {
+                up1=frame[1];
+                const uint64_t *next=(const uint64_t *)frame[0];
+                if (next && !IsBadReadPtr(next,16)) up2=next[1];
+            }
+            printf("Call trace: 0x%" PRIx64 " #%u rdi=%llx rsi=%llx rdx=%llx rcx=%llx r8=%llx r9=%llx "
+                   "[rsp+8]=%llx from 0x%llx <- 0x%llx <- 0x%llx\n",offset,hit,
+                   (unsigned long long)c->Rdi,(unsigned long long)c->Rsi,(unsigned long long)c->Rdx,
+                   (unsigned long long)c->Rcx,(unsigned long long)c->R8,(unsigned long long)c->R9,
+                   (unsigned long long)stack[1],(unsigned long long)win_trace_guest(stack[0]),
+                   (unsigned long long)win_trace_guest(up1),(unsigned long long)win_trace_guest(up2));
+            fflush(stdout);
+        }
+        c->Rsp-=8;                                   /* the replaced push %rbp */
+        *(uint64_t *)c->Rsp=c->Rbp;
+        c->Rip+=1;
+        return 1;
+    }
+    return 0;
+}
 /* CONTEXT <-> IsaRegs (gpr in x86 numbering). */
 static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
     DWORD64 *g[16]={&c->Rax,&c->Rcx,&c->Rdx,&c->Rbx,&c->Rsp,&c->Rbp,&c->Rsi,&c->Rdi,
@@ -438,6 +499,8 @@ static void isa_context_regs(CONTEXT *c, IsaRegs *regs, int to_context) {
 static LONG CALLBACK vectored_fault(EXCEPTION_POINTERS *info) {
     const EXCEPTION_RECORD *record=info->ExceptionRecord;
     DWORD code=record->ExceptionCode;
+    if (code==EXCEPTION_BREAKPOINT && win_trace_count && win_trace_trap(info->ContextRecord))
+        return EXCEPTION_CONTINUE_EXECUTION;
     if (code==EXCEPTION_BREAKPOINT && isa_table) {
         /* An int3 ISA site: emulated here; any other breakpoint goes on to the report below. */
         IsaRegs regs;
@@ -1228,6 +1291,8 @@ int main(int argc, char **argv) {
 #ifndef _WIN32
     call_trace_install();
     point_install();
+#else
+    win_trace_install();
 #endif
     printf("Entering original x86-64 code at guest offset 0x%" PRIx64 "\n", entry);
 #ifdef _WIN32

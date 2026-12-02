@@ -106,6 +106,9 @@ PROFILES = {
                           'SANCTUARY_FAULT_DOWNLOAD_KB': '32768',
                           # FSR 3 / frame generation hooks (vk_camera_motion.h, docs/UPSCALER.md).
                           'SANCTUARY_SCENE_LAYOUT': 'dw8xl',
+                          # patches/DW8XL.xml widens the game to 1080-line sizes only (run.py adds
+                          # 3840x1080); the in-game menu hides the other render resolutions.
+                          'SANCTUARY_ALLOWED_RESOLUTIONS': 'native;2560x1080',
                           'SANCTUARY_KEY_MAP': key_map_spec(DW8XL_KEYS)}},
 }
 DIABLO3 = PROFILES.pop('CUSA00242')
