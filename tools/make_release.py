@@ -10,7 +10,7 @@
   LICENSE.txt, NOTICE.md, THIRD_PARTY_NOTICES.md, README.md, README.zh-CN.md
 
 --python: a Python with PyInstaller, cryptography and Pillow (default: out/pyenv, made with
-  python -m venv out/pyenv && out/pyenv/Scripts/pip install pyinstaller cryptography pillow).
+  python -m venv out/pyenv && out/pyenv/Scripts/pip install pyinstaller cryptography pillow iced-x86).
 --no-runtime: leave Runtime/bin out (players build it on the launcher's Build page).
 
 SPDX-License-Identifier: GPL-2.0-or-later
@@ -31,7 +31,8 @@ CLANG = Path(os.environ.get('MSYS2_ROOT', r'C:\msys64')) / 'clang64' / 'bin'
 DOCS = {'LICENSE': 'LICENSE.txt', 'NOTICE.md': 'NOTICE.md', 'THIRD_PARTY_NOTICES.md': 'THIRD_PARTY_NOTICES.md',
         'README.md': 'README.md', 'README.zh-CN.md': 'README.zh-CN.md'}
 # Packages the game scripts use that PyInstaller cannot see (they run from Runtime/, outside the exe).
-EXTRA_PACKAGES = ['cryptography', 'PIL']
+# iced_x86: the ISA rewrite (scripts/isa_rewrite.py) for CPUs without MOVBE/BMI1/LZCNT (GitHub #5).
+EXTRA_PACKAGES = ['cryptography', 'PIL', 'iced_x86']
 
 
 def script_imports():

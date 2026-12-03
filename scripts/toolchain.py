@@ -144,9 +144,28 @@ def unpack_source(archive, target, log):
     log(f'Source: {len(names)} files in {target}')
 
 
+def forget_moved_build(source, log):
+    """Removes out/gpu when CMake configured it for another folder: after the DW8XL folder was moved
+    (G:\\PS4DW8XL to K:\\357\\PS4DW8XL), cmake refused the old cache ("does not match the source ...
+    used to generate cache") and every build failed (GitHub #5). The cache also holds the old
+    toolchain's compiler paths, so the whole folder goes; the next build configures it anew."""
+    gpu = Path(source) / 'out' / 'gpu'
+    try:
+        cache = (gpu / 'CMakeCache.txt').read_text(encoding='utf-8', errors='replace')
+    except OSError:
+        return
+    home = next((line.split('=', 1)[1].strip() for line in cache.splitlines()
+                 if line.startswith('CMAKE_HOME_DIRECTORY:')), '')
+    here = (Path(source).resolve() / 'gpu').as_posix()
+    if home and os.path.normcase(os.path.normpath(home)) != os.path.normcase(os.path.normpath(here)):
+        log(f'Build folder was configured for {home}; the folder moved, configuring it again')
+        shutil.rmtree(gpu, ignore_errors=True)
+
+
 def build(toolchain, source, log, progress=lambda text: None):
     """bash build.sh in `source`; returns the built dw8xl-runtime.exe."""
     progress('编译运行时（首次约 15–30 分钟）…')
+    forget_moved_build(source, log)
     toolchain.bash(f"cd '{posix(source)}' && bash build.sh", log)
     exe = Path(source) / 'out' / 'dw8xl-runtime.exe'
     if not exe.is_file():

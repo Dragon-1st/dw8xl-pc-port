@@ -440,6 +440,68 @@ std::atomic<u64> g_sanctuary_snapshot_ns, g_sanctuary_guest_wait_ns;
 std::atomic<u32> g_sanctuary_pool_reuses;
 std::atomic<u32> g_sanctuary_pending_draws;
 namespace {
+// sanctuary: the geometry shader draws skipped for stream-out or on-chip GS (DW8XL's fire event),
+// with SANCTUARY_DIAG_DIR set (launcher diagnostics): each distinct one once in the log with its
+// GS and stream-out registers, and the ES, GS and copy shader binaries written to that folder
+// (gs_<hash>_<stage>.bin), for implementing stream-out (VK_EXT_transform_feedback).
+void TraceSkippedGeometry(const AmdGpu::Regs& regs) {
+    static const char* dir = std::getenv("SANCTUARY_DIAG_DIR");
+    if (!dir || !dir[0]) {
+        return;
+    }
+    static std::mutex mutex;
+    static std::unordered_set<u64> seen;
+    constexpr u32 stages[] = {3, 2, 1}; // ES, GS, VS (copy shader)
+    constexpr const char* names[] = {"es", "gs", "vs"};
+    u64 hashes[3]{};
+    for (u32 i = 0; i < 3; ++i) {
+        const auto* pgm = regs.ProgramForStage(stages[i]);
+        if (pgm && pgm->Address<u32*>()) {
+            hashes[i] = AmdGpu::GetParams(*pgm).hash;
+        }
+    }
+    const u64 key = hashes[0] ^ (hashes[1] * 31) ^ (hashes[2] * 1009) ^
+                    (u64(regs.vgt_strmout_config.raw) << 48);
+    std::scoped_lock lock{mutex};
+    if (seen.size() >= 64 || !seen.insert(key).second) {
+        return;
+    }
+    const u32* r = regs.reg_array.data();
+    std::printf("GS skip: es %016llx gs %016llx vs %016llx | gs_mode 0x%08x out_prim %u max_vert %u "
+                "esgs_item %u gsvs_item %u | strmout_config 0x%08x buffer_config 0x%08x\n",
+                (unsigned long long)hashes[0], (unsigned long long)hashes[1],
+                (unsigned long long)hashes[2], r[0xA290], r[0xA29B], r[0xA2CE], r[0xA2AB], r[0xA2AC],
+                regs.vgt_strmout_config.raw, r[0xA2E6]);
+    for (u32 b = 0; b < 4; ++b) {
+        const u32* so = r + 0xA2B4 + b * 4; // VGT_STRMOUT_BUFFER_SIZE/VTX_STRIDE/BASE/OFFSET_<b>
+        if (so[0] || so[2]) {
+            std::printf("GS skip:   buffer %u size %u dw, stride %u dw, base 0x%llx, offset %u dw\n", b,
+                        so[0], so[1], (unsigned long long)(u64(so[2]) << 8), so[3]);
+        }
+    }
+    std::printf("GS skip:   draw opaque offset %u, filled size %u, vertex stride %u\n", r[0xA2CA],
+                r[0xA2CB], r[0xA2CC]);
+    for (u32 i = 0; i < 3; ++i) {
+        const auto* pgm = regs.ProgramForStage(stages[i]);
+        if (!hashes[i] || !pgm) {
+            continue;
+        }
+        const auto params = AmdGpu::GetParams(*pgm);
+        const std::string path =
+            fmt::format("{}/gs_{:016x}_{}.bin", dir, hashes[i], names[i]);
+        if (FILE* file = std::fopen(path.c_str(), "wb")) {
+            std::fwrite(params.code.data(), sizeof(u32), params.code.size(), file);
+            std::fclose(file);
+        }
+        std::printf("GS skip:   %s %zu bytes, user data", names[i], params.code.size() * 4);
+        for (u32 u = 0; u < pgm->settings.num_user_regs && u < 16; ++u) {
+            std::printf(" %08x", pgm->user_data[u]);
+        }
+        std::printf("\n");
+    }
+    std::fflush(stdout);
+}
+
 struct PhaseTimer {
     std::atomic<u64>& counter;
     std::chrono::steady_clock::time_point start = std::chrono::steady_clock::now();
@@ -1116,6 +1178,7 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         }
         if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
             LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
+            TraceSkippedGeometry(regs);
             return false;
         }
         if (!bind_stage(HwStage::Export, SwStage::Vertex)) {
@@ -1149,6 +1212,7 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
         }
         if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
             LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
+            TraceSkippedGeometry(regs);
             return false;
         }
         if (!bind_stage(HwStage::Hull, SwStage::TessellationControl)) {

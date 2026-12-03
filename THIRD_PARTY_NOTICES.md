@@ -38,8 +38,9 @@ and are not used by default.
 
 Built by PyInstaller (GPL-2.0 with the bootloader exception) and contains the CPython runtime
 (PSF License), Tcl/Tk (Tcl/Tk license, BSD-style), `cryptography` (Apache-2.0 OR BSD-3-Clause, with
-OpenSSL, Apache-2.0) and Pillow (MIT-CMU / HPND). Their sources: <https://www.python.org>,
-<https://www.tcl.tk>, <https://github.com/pyca/cryptography>, <https://github.com/python-pillow/Pillow>,
+OpenSSL, Apache-2.0), Pillow (MIT-CMU / HPND) and iced-x86 (MIT, the ISA rewrite for older CPUs).
+Their sources: <https://www.python.org>, <https://www.tcl.tk>, <https://github.com/pyca/cryptography>,
+<https://github.com/python-pillow/Pillow>, <https://github.com/icedland/iced>,
 <https://github.com/pyinstaller/pyinstaller>.
 
 The launcher's "Build runtime" page downloads MSYS2 (<https://www.msys2.org>) and its packages

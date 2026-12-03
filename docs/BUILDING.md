@@ -38,7 +38,7 @@ FSR-Vulkan 中已应用 `gpu/patches/fsr-vulkan/` 的补丁。
 ## 3. 打包发布文件夹
 
 ~~~bash
-python -m venv out/pyenv && out/pyenv/Scripts/pip install pyinstaller cryptography pillow   # 一次
+python -m venv out/pyenv && out/pyenv/Scripts/pip install pyinstaller cryptography pillow iced-x86   # 一次
 python tools/make_release.py --out dist/DW8XL            # 含已编译的运行时
 python tools/make_release.py --out dist/DW8XL --no-runtime   # 不含运行时：玩家在启动器里编译
 ~~~

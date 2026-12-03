@@ -50,9 +50,17 @@ def copy_licenses(bin_dir, target, clang_bin):
     available = {p.name.lower(): p for p in licenses.iterdir()} if licenses.is_dir() else {}
     target = Path(target)
     target.mkdir(parents=True, exist_ok=True)
-    packages = set()
-    for dll in Path(bin_dir).glob('*.dll'):
-        packages.update(_run([pacman, '-Qqo', f'/clang64/bin/{dll.name}']).stdout.split())
+    # One pacman call for all DLLs and one for all packages: each call reads the whole package
+    # database, and one per DLL took minutes on slow disks after the build had finished (GitHub #4).
+    dlls = [f'/clang64/bin/{dll.name}' for dll in sorted(Path(bin_dir).glob('*.dll'))]
+    packages = set(_run([pacman, '-Qqo', *dlls]).stdout.split()) if dlls else set()
+    details = {}
+    if packages:
+        for block in _run([pacman, '-Qi', *sorted(packages)]).stdout.split('\n\n'):
+            fields = {l.split(':', 1)[0].strip(): l.split(':', 1)[1].strip()
+                      for l in block.splitlines() if ':' in l and not l.startswith(' ')}
+            if fields.get('Name'):
+                details[fields['Name']] = [fields.get('Version', ''), fields.get('Licenses', '')]
     missing, rows = [], []
     for package in sorted(packages):
         source = available.get(package.removeprefix('mingw-w64-clang-x86_64-').lower())
@@ -60,9 +68,7 @@ def copy_licenses(bin_dir, target, clang_bin):
             shutil.copytree(source, target / package, dirs_exist_ok=True)
         else:
             missing.append(package)
-        info = _run([pacman, '-Qi', package]).stdout
-        fields = [l.split(':', 1)[1].strip() for l in info.splitlines() if l.startswith(('Version', 'Licenses'))]
-        rows.append(f'{package:48} {" | ".join(fields)}')
+        rows.append(f'{package:48} {" | ".join(details.get(package, []))}')
     (target / 'PACKAGES.txt').write_text(
         'DLLs in bin/ come from these MSYS2 CLANG64 packages (name, version | declared license).' + NL
         + 'Sources: https://packages.msys2.org and https://github.com/msys2/MINGW-packages.' + NL

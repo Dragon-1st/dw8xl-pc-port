@@ -111,6 +111,10 @@ PROFILES = {
                           'SANCTUARY_ALLOWED_RESOLUTIONS': 'native;2560x1080',
                           'SANCTUARY_KEY_MAP': key_map_spec(DW8XL_KEYS)}},
 }
+# Dynasty Warriors 8: Xtreme Legends Complete Edition (CUSA00365, untested here): the same engine and
+# sound code. Without the profile it stopped at an NGS2 effect the runtime skips for CUSA00159
+# (custom module 0x12, GitHub #7-#9). The render size and camera patches are CUSA00159's only.
+PROFILES['CUSA00365'] = PROFILES['CUSA00159']
 DIABLO3 = PROFILES.pop('CUSA00242')
 # Diablo III releases seen so far: US, Brazil, Poland/Russia, Europe. Only hints (the add-on folder
 # search tries them): any release is recognised by its param.sfo (is_diablo3), whatever its ID.
