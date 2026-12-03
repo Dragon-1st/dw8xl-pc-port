@@ -96,19 +96,20 @@ def parse_pattern(text):
 
 def find_pattern(image, pattern, limit=2):
     """Image offsets where pattern matches, at most limit of them."""
-    runs,start=[],None
-    for i,b in enumerate(pattern+[None]):
-        if b is not None and start is None: start=i
-        if b is None and start is not None: runs.append((start,i)); start=None
-    if not runs: raise ValueError('pattern without fixed bytes')
-    a,b=max(runs,key=lambda r:r[1]-r[0])
-    anchor=bytes(pattern[a:b])
-    found,at=[],image.find(anchor)
-    while at>=0 and len(found)<limit:
-        s=at-a
-        if s>=0 and s+len(pattern)<=len(image) and all(p is None or image[s+i]==p for i,p in enumerate(pattern)):
-            found.append(s)
-        at=image.find(anchor,at+1)
+    if all(b is None for b in pattern):
+        raise ValueError('pattern without fixed bytes')
+    # Common anchors such as zero padding can produce millions of candidates.
+    # Match the entire signature in native code, including overlapping matches.
+    expr = b''.join(b'.' if b is None else re.escape(bytes([b])) for b in pattern)
+    matcher = re.compile(expr, re.DOTALL)
+    found = []
+    start = 0
+    while len(found) < limit:
+        match = matcher.search(image, start)
+        if match is None:
+            break
+        found.append(match.start())
+        start = match.start() + 1
     return found
 
 

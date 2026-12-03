@@ -4040,7 +4040,8 @@ void Rasterizer::UnmapMemory(VAddr addr, u64 size) {
 
 void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool is_indexed) const {
     const auto* vs = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Vertex)] : nullptr;
-    UpdateViewportScissorState(vs ? vs->pgm_hash : 0);
+    const auto* ps = pipeline ? pipeline->GetStages()[u32(Shader::SwStage::Fragment)] : nullptr;
+    UpdateViewportScissorState(vs ? vs->pgm_hash : 0, ps ? ps->pgm_hash : 0);
     UpdateDepthStencilState();
     UpdatePrimitiveState(is_indexed);
     UpdateRasterizationState();
@@ -4056,6 +4057,33 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
 namespace {
 // DW8XL's 2D (HUD, menus): laid out in the native 1920 pixels whatever the viewport.
 constexpr u64 Dw8SpriteVs = 0x0c2125dfca8dd184ULL;
+// Animated menu layers carry a transform followed by a 1920x1080 projection.
+constexpr u64 Dw8MenuTransformVs = 0x009c97dd15ecc4f3ULL;
+std::vector<u64> HashList(const char* name, const char* fallback) {
+    std::vector<u64> out;
+    const char* v = std::getenv(name);
+    const std::string text = v ? v : fallback;
+    for (std::size_t at = 0; at < text.size();) {
+        const std::size_t end = std::min(text.find(',', at), text.size());
+        if (end > at) out.push_back(std::strtoull(text.substr(at, end - at).c_str(), nullptr, 16));
+        at = end + 1;
+    }
+    return out;
+}
+// Sprites the game places in the full render width (projected from the 3D scene: the health bars
+// over soldiers and officers): left where they are. SANCTUARY_WIDE_WORLD_PS overrides the list
+// (comma-separated pixel shader hashes).
+bool Dw8WorldSprite(u64 ps_hash) {
+    static const std::vector<u64> hashes = HashList("SANCTUARY_WIDE_WORLD_PS",
+                                                    "838da27fe94dd284,0307797e86317548");
+    return std::find(hashes.begin(), hashes.end(), ps_hash) != hashes.end();
+}
+// Full-screen pictures drawn over the full render width (movies): fitted into the centered 16:9
+// area, pillarboxed like the rest of the 2D. SANCTUARY_WIDE_FIT_PS overrides the list.
+bool Dw8FitSprite(u64 ps_hash) {
+    static const std::vector<u64> hashes = HashList("SANCTUARY_WIDE_FIT_PS", "32ab3bfbd073d392");
+    return std::find(hashes.begin(), hashes.end(), ps_hash) != hashes.end();
+}
 struct WideViewportSizes {
     float from = 0.0f, to = 0.0f;
 };
@@ -4074,7 +4102,7 @@ const WideViewportSizes& WideViewport() {
 }
 } // namespace
 
-void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
+void Rasterizer::UpdateViewportScissorState(u64 vs_hash, u64 ps_hash) const {
     const auto& regs = Regs();
     const auto combined_scissor_value_tl = [](s16 scr, s16 win, s16 gen, s16 win_offset) {
         return std::max({scr, s16(win + win_offset), s16(gen + win_offset)});
@@ -4124,6 +4152,9 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
 
         vk::Viewport viewport{};
         s16 wide_shift = 0;
+        float scissor_x_scale = 1.0f;
+        const bool transformed_menu = vs_hash == Dw8MenuTransformVs;
+        const bool ui_shader = vs_hash == Dw8SpriteVs || transformed_menu;
 
         // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_pipeline_graphics.c#L688-689
         // https://gitlab.freedesktop.org/mesa/mesa/-/blob/209a0ed/src/amd/vulkan/radv_cmd_buffer.c#L3103-3109
@@ -4152,7 +4183,7 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
             // sanctuary (SANCTUARY_WIDE_VIEWPORT): 2D in screen coordinates within the native
             // width, centered like the 2D with viewports below.
             if (const auto& wide = WideViewport(); wide.from &&
-                (regs.screen_scissor.bottom_right_x <= s16(wide.from) || vs_hash == Dw8SpriteVs) &&
+                (regs.screen_scissor.bottom_right_x <= s16(wide.from) || ui_shader) &&
                 regs.color_buffers[0].Pitch() >= u32(wide.to)) {
                 wide_shift = s16((wide.to - wide.from) / 2);
                 viewport.x = float(wide_shift);
@@ -4170,8 +4201,34 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
             if (const auto& wide = WideViewport(); wide.from) {
                 const bool native = std::abs(xscale * 2.0f - wide.from) < 0.5f;
                 const bool full = std::abs(xscale * 2.0f - wide.to) < 0.5f;
-                const bool sprite = vs_hash == Dw8SpriteVs;
-                if (native && !sprite && regs.screen_scissor.bottom_right_x >= wide.to) {
+                // The font also draws HUD text without depth testing. Solid-color
+                // draws include both world bars and full-screen scene fades.
+                const bool world = full && vs_hash == Dw8SpriteVs && Dw8WorldSprite(ps_hash) &&
+                                   (ps_hash != 0x0307797e86317548ULL ||
+                                    (regs.depth_control.depth_enable &&
+                                     regs.depth_control.depth_func == AmdGpu::CompareFunc::LessEqual));
+                const bool sprite = ui_shader && !world;
+                const auto& target = regs.color_buffers[0];
+                // Both fades draw a 1920-wide quad. The menu uses a full-width
+                // projection, while the battle fade uses the native viewport.
+                const bool fade = (native || full) && vs_hash == Dw8SpriteVs &&
+                                  ps_hash == 0x838da27fe94dd284ULL && regs.num_indices == 4 &&
+                                  regs.depth_control.depth_func == AmdGpu::CompareFunc::Always &&
+                                  regs.color_target_mask.GetMask(0) == 0xf &&
+                                  FrameCapture::IsDisplayBuffer(target.Address());
+                // The loading panel samples its RGBA16F portrait and backdrop
+                // with UVs normalized to 1920 pixels, even on a wider target.
+                if (fade || ((native || full) && sprite && target.Pitch() >= u32(wide.to) &&
+                    target.GetDataFmt() == AmdGpu::DataFormat::Format16_16_16_16 &&
+                    target.GetNumberFmt() == AmdGpu::NumberFormat::Float)) {
+                    scissor_x_scale = wide.to / wide.from;
+                    xscale *= scissor_x_scale;
+                    xoffset *= scissor_x_scale;
+                } else if (full && sprite && (transformed_menu || Dw8FitSprite(ps_hash))) {
+                    xscale *= wide.from / wide.to;
+                    if (transformed_menu)
+                        wide_shift = s16((wide.to - wide.from) / 2);
+                } else if (native && !sprite && regs.screen_scissor.bottom_right_x >= wide.to) {
                     xscale *= wide.to / wide.from;
                     xoffset *= wide.to / wide.from;
                 } else if ((native || (full && sprite)) &&
@@ -4195,8 +4252,13 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
 
         auto vp_scsr = scsr;
         if (wide_shift) {
-            vp_scsr.top_left_x = s16(vp_scsr.top_left_x + wide_shift);
-            vp_scsr.bottom_right_x = s16(vp_scsr.bottom_right_x + wide_shift);
+            // Centered menu and HUD draws may request a full-target scissor.
+            // Intersect it with the native canvas before translating its edges.
+            const int width = static_cast<int>(WideViewport().from);
+            const int left = std::clamp<int>(vp_scsr.top_left_x, 0, width);
+            const int right = std::clamp<int>(vp_scsr.bottom_right_x, left, width);
+            vp_scsr.top_left_x = s16(left + wide_shift);
+            vp_scsr.bottom_right_x = s16(right + wide_shift);
         }
         if (regs.mode_control.vport_scissor_enable && !wide_shift) {
             vp_scsr.top_left_x =
@@ -4208,11 +4270,12 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash) const {
             vp_scsr.bottom_right_y = std::min(AmdGpu::Scissor::Clamp(vp_scsr.bottom_right_y),
                                               regs.viewport_scissors[i].bottom_right_y);
         }
-        if (target_scale[0] != 1.0f || target_scale[1] != 1.0f) {
+        if (target_scale[0] != 1.0f || target_scale[1] != 1.0f || scissor_x_scale != 1.0f) {
             const auto scale = [](s32 v, float f) { return s32(std::lround(float(v) * f)); };
-            const s32 x0 = scale(vp_scsr.top_left_x, target_scale[0]);
+            const float sx = target_scale[0] * scissor_x_scale;
+            const s32 x0 = scale(vp_scsr.top_left_x, sx);
             const s32 y0 = scale(vp_scsr.top_left_y, target_scale[1]);
-            const s32 x1 = scale(vp_scsr.top_left_x + s32(vp_scsr.GetWidth()), target_scale[0]);
+            const s32 x1 = scale(vp_scsr.top_left_x + s32(vp_scsr.GetWidth()), sx);
             const s32 y1 = scale(vp_scsr.top_left_y + s32(vp_scsr.GetHeight()), target_scale[1]);
             scissors.push_back({
                 .offset = {x0, y0},
