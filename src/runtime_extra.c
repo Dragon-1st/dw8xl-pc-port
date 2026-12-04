@@ -622,6 +622,9 @@ static ABI int32_t net_mac(uint8_t *mac, int32_t flags) {
 }
 static ABI int32_t move_absent(void) { return (int32_t)0x80EE0002; }  /* SCE_MOVE_ERROR_NOT_INIT */
 static ABI int32_t streaming_off(void) { return (int32_t)0x804E0002; } /* not streaming */
+static ABI int32_t social_feedback_count(uint32_t *count) { if (count) *count=0; return 0; }
+/* Screenshot / clip export to the console's gallery: refused, nothing is exported. */
+static ABI int32_t content_export_refused(void) { return (int32_t)0x809D3001; }
 static ABI int32_t trophy_no_icon(void) { return (int32_t)0x80551616; } /* SCE_NP_TROPHY_ERROR_ICON_FILE_NOT_FOUND */
 static ABI __attribute__((noreturn)) void load_exec(const char *path, const void *argv) {
     (void)argv;
@@ -688,6 +691,11 @@ static const RuntimeExport exports[]={
     {"sceVideoRecordingSetInfo",ok_noop}, {"sceVideoRecordingQueryMemSize2",ok_noop},
     {"sceVideoRecordingOpen2",ok_noop}, {"sceVideoRecordingStart",ok_noop}, {"sceVideoRecordingStop",ok_noop},
     {"sceVideoRecordingClose",ok_noop}, {"sceVideoRecordingGetStatus",ok_noop},
+    {"sceVideoRecordingOpen",ok_noop},
+    {"sceContentExportStart",content_export_refused}, {"sceContentExportFromFile",content_export_refused},
+    {"sceContentExportFinish",ok_noop}, {"sceContentExportCancel",ok_noop},
+    {"sceGameLiveStreamingGetSocialFeedbackMessagesCount",social_feedback_count},
+    {"sceGameLiveStreamingGetSocialFeedbackMessages",streaming_off},
     {"sceKernelCreateEventFlag",ef_create}, {"sceKernelDeleteEventFlag",ef_delete},
     {"sceKernelSetEventFlag",ef_set}, {"sceKernelClearEventFlag",ef_clear},
     {"sceKernelPollEventFlag",ef_poll}, {"sceKernelWaitEventFlag",ef_wait},

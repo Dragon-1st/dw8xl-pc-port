@@ -1016,5 +1016,17 @@ static const RuntimeExport exports[]={
     {"sceNpScoreGetRankingByRangeAsync",np_signed_out}, {"sceNpScorePollAsync",np_poll},
     {"sceNpTusCreateNpTitleCtx",np_request_ctx}, {"sceNpTusGetMultiUserVariable",np_signed_out},
     {"sceNpTusGetMultiSlotVariable",np_signed_out}, {"sceNpTusSetMultiSlotVariable",np_signed_out},
+    /* DW8XL: challenge mode's online rankings (NP score, TUS/TSS async calls); offline as above,
+     * they stopped the game (GitHub #12). */
+    {"sceNpScoreCreateTitleCtx",np_request_ctx}, {"sceNpScoreRecordGameDataAsync",np_signed_out},
+    {"sceNpScoreGetGameDataAsync",np_signed_out}, {"sceNpScoreCensorCommentAsync",np_signed_out},
+    {"sceNpTusCreateTitleCtx",np_request_ctx}, {"sceNpTssCreateNpTitleCtx",np_request_ctx},
+    {"sceNpTusPollAsync",np_poll}, {"sceNpTssGetDataAsync",np_signed_out},
+    {"sceNpTusGetMultiSlotVariableAsync",np_signed_out}, {"sceNpTusSetMultiSlotVariableAsync",np_signed_out},
+    {"sceNpTusGetDataAsync",np_signed_out}, {"sceNpTusSetDataAsync",np_signed_out},
+    {"sceNpTusGetMultiSlotDataStatusAsync",np_signed_out}, {"sceNpTusAddAndGetVariableAsync",np_signed_out},
+    {"sceNpTusDeleteMultiSlotVariableAsync",np_signed_out}, {"sceNpTusDeleteMultiSlotDataAsync",np_signed_out},
+    {"sceNpTusTryAndSetVariableAsync",np_signed_out}, {"sceNpTusGetMultiUserVariableAsync",np_signed_out},
+    {"sceNpMatching2AbortContextStart",ok_void}, {"sceNpCommerceDialogGetStatus",commerce_status},
 };
 uintptr_t runtime_services_resolve(const char *name) { return RUNTIME_LOOKUP(exports,name); }
