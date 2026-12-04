@@ -123,6 +123,23 @@ inline AmdGpu::CbDbExtent Rasterizer::DbExtent() const {
 }
 
 namespace {
+struct WideViewportSizes {
+    float from = 0.0f, to = 0.0f;
+};
+const WideViewportSizes& WideViewport() {
+    static const WideViewportSizes sizes = [] {
+        WideViewportSizes out;
+        if (const char* v = std::getenv("SANCTUARY_WIDE_VIEWPORT")) {
+            unsigned from = 0, to = 0;
+            if (std::sscanf(v, "%u:%u", &from, &to) == 2 && from && to > from) {
+                out = {float(from), float(to)};
+            }
+        }
+        return out;
+    }();
+    return sizes;
+}
+
 /// magic_enum::enum_contains, from a table: it scans every enumerator (per texture per draw).
 bool IsKnownFormat(AmdGpu::DataFormat data_fmt, AmdGpu::NumberFormat num_fmt) {
     static const auto tables = [] {
@@ -426,13 +443,15 @@ void Rasterizer::PrepareRenderState(const GraphicsPipeline* pipeline) {
     // sanctuary: the G-buffer pass (5+ color targets) holds the scene depth, and its constants the
     // main camera (shadow passes bind the same layout with the light's camera).
     gbuffer_draw = camera_motion->Enabled() && std::popcount(key.mrt_mask) >= 5 && db_desc.first;
-    // DW8XL: its G-buffer has three targets, with the 1920x1080 scene depth.
+    // DW8XL: its G-buffer has three targets, with the active scene depth.
     if (Dw8Layout()) {
         gbuffer_draw = false;
         if (camera_motion->Enabled() && std::popcount(key.mrt_mask & ~(1u << Shader::MotionVectors::Output)) == 3 &&
             db_desc.first) {
             const auto& depth = texture_cache.GetImage(db_desc.first);
-            gbuffer_draw = depth.info.size.width == 1920 && depth.info.size.height == 1080 &&
+            const auto& wide = WideViewport();
+            const u32 width = wide.from ? u32(wide.to) : 1920;
+            gbuffer_draw = depth.info.size.width == width && depth.info.size.height == 1080 &&
                            depth.info.guest_samples == 1;
         }
     }
@@ -4083,22 +4102,6 @@ bool Dw8WorldSprite(u64 ps_hash) {
 bool Dw8FitSprite(u64 ps_hash) {
     static const std::vector<u64> hashes = HashList("SANCTUARY_WIDE_FIT_PS", "32ab3bfbd073d392");
     return std::find(hashes.begin(), hashes.end(), ps_hash) != hashes.end();
-}
-struct WideViewportSizes {
-    float from = 0.0f, to = 0.0f;
-};
-const WideViewportSizes& WideViewport() {
-    static const WideViewportSizes sizes = [] {
-        WideViewportSizes out;
-        if (const char* v = std::getenv("SANCTUARY_WIDE_VIEWPORT")) {
-            unsigned from = 0, to = 0;
-            if (std::sscanf(v, "%u:%u", &from, &to) == 2 && from && to > from) {
-                out = {float(from), float(to)};
-            }
-        }
-        return out;
-    }();
-    return sizes;
 }
 } // namespace
 

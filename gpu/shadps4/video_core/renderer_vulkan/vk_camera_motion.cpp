@@ -718,7 +718,7 @@ void CameraMotion::OnDw8Constants(const float* data, u32 floats, bool flip_x, bo
 }
 
 void CameraMotion::ResolveDw8Camera() {
-    if (camera_resolved) {
+    if (camera_resolved || !depth_id) {
         return;
     }
     camera_resolved = true;
@@ -769,8 +769,9 @@ void CameraMotion::ResolveDw8Camera() {
     previous = current;
     current = camera;
     frame_has_camera = true;
-    if (render_size[0] != 1920) {
-        render_size = {1920, 1080};
+    const auto& size = texture_cache.GetImage(depth_id).info.size;
+    if (render_size[0] != size.width || render_size[1] != size.height) {
+        render_size = {size.width, size.height};
         std::printf("Camera motion: DW8XL camera (fov %.1f, near %.2f, far %.0f, %u candidates, "
                     "depth = %.3f * z + %.3f, flip %d/%d)\n",
                     VerticalFov() * 57.29578f, Near(), Far(), u32(dw8_votes.size()),
