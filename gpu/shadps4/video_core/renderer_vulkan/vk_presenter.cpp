@@ -15,6 +15,7 @@
 #include "sanctuary_overlay.h"
 #include "sanctuary_settings.h"
 #include "sanctuary_graphics.h"
+#include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_temporal_upscaler.h"
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_warmup_inbox.h"
@@ -685,11 +686,66 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
                     vk::ImageLayout::eTransferSrcOptimal, image.info.size.width,
                     image.info.size.height, "display", frame_dump_index);
         }
-        image_view = *image.FindView(view_info).image_view;
-        image_size = vk::Extent2D{image.info.size.width, image.info.size.height};
-        runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
-                        vk::PipelineStageFlagBits2::eFragmentShader,
-                        vk::AccessFlagBits2::eShaderRead);
+        // sanctuary: a display buffer drawn at a larger render resolution (scene proxies, e.g.
+        // 3840x2160 for a 1920x1080 guest) is shown from its proxy: resolving it to the guest
+        // size first threw the extra pixels away.
+        auto& scene_targets = rasterizer->GetSceneTargets();
+        const auto proxy_size = scene_targets.ProxySize(image);
+        std::optional<SceneTargets::Target> proxy;
+        if (scene_targets.Reduced() && proxy_size.width > image.info.size.width &&
+            scene_targets.Eligible(image)) {
+            proxy = scene_targets.SampleProxy(image, view_info);
+            // Diagnostics for black flashes at larger render sizes: frames that switch between
+            // the proxy and the guest-size buffer (the first 200 switches).
+            static int last = -1, switches = 0;
+            static u64 shown = 0;
+            ++shown;
+            if (int(bool(proxy)) != last && switches < 200) {
+                ++switches;
+                std::printf("Presenter: frame %llu from the %s (scene_proxy %d)\n",
+                            (unsigned long long)shown, proxy ? "render-size proxy" : "guest-size buffer",
+                            int(image.scene_proxy));
+            }
+            last = int(bool(proxy));
+        }
+        if (proxy) {
+            image_view = proxy->view;
+            image_size = vk::Extent2D{proxy_size.width, proxy_size.height};
+            if (frame_dump) {
+                const auto to = [&](vk::ImageLayout from, vk::ImageLayout layout) {
+                    const vk::ImageMemoryBarrier2 barrier{
+                        .srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                        .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                        .dstStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                        .dstAccessMask = vk::AccessFlagBits2::eMemoryRead,
+                        .oldLayout = from,
+                        .newLayout = layout,
+                        .image = proxy->image,
+                        .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
+                    };
+                    cmdbuf.pipelineBarrier2(
+                        {.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
+                };
+                to(proxy->layout, vk::ImageLayout::eTransferSrcOptimal);
+                DumpRaw(instance, draw_scheduler, cmdbuf, proxy->image,
+                        vk::ImageLayout::eTransferSrcOptimal, image_size.width, image_size.height,
+                        "display_proxy", frame_dump_index);
+                to(vk::ImageLayout::eTransferSrcOptimal, proxy->layout);
+            }
+            static bool logged = false;
+            if (!logged) {
+                logged = true;
+                std::printf("Presenter: display buffer %ux%u shown at its render size %ux%u\n",
+                            image.info.size.width, image.info.size.height, proxy_size.width,
+                            proxy_size.height);
+            }
+        } else {
+            image_view = *image.FindView(view_info).image_view;
+            image_size = vk::Extent2D{image.info.size.width, image.info.size.height};
+            runtime.Transit(&image, vk::ImageLayout::eShaderReadOnlyOptimal,
+                            vk::PipelineStageFlagBits2::eFragmentShader,
+                            vk::AccessFlagBits2::eShaderRead);
+        }
         runtime.FlushBarriers();
     }
     expected_ratio = static_cast<float>(image_size.width) / static_cast<float>(image_size.height);
@@ -764,6 +820,79 @@ Frame* Presenter::PrepareFrame(const Libraries::VideoOut::BufferAttributeGroup& 
     pp_settings.picture = MovieBars::Cutscenes().Bars(image_size.width, image_size.height,
                                                       MovieBars::NowMs());
     pp_pass.Render(cmdbuf, image_view, image_size, *frame, pp_settings);
+    // sanctuary: SANCTUARY_BLACK_FRAMES=1 logs presented frames that are (almost) black: 64
+    // pixels of every frame are read back (diagnostics for black flashes).
+    static const bool black_frames = [] {
+        const char* v = std::getenv("SANCTUARY_BLACK_FRAMES");
+        return v && v[0] == '1';
+    }();
+    if (black_frames && (frame->format == vk::Format::eB8G8R8A8Unorm ||
+                         frame->format == vk::Format::eB8G8R8A8Srgb ||
+                         frame->format == vk::Format::eR8G8B8A8Unorm ||
+                         frame->format == vk::Format::eR8G8B8A8Srgb)) {
+        constexpr u32 grid = 8;
+        const VkBufferCreateInfo buffer_ci{.sType = VK_STRUCTURE_TYPE_BUFFER_CREATE_INFO,
+                                           .size = grid * grid * 4,
+                                           .usage = VK_BUFFER_USAGE_TRANSFER_DST_BIT};
+        const VmaAllocationCreateInfo alloc_ci{
+            .flags = VMA_ALLOCATION_CREATE_MAPPED_BIT |
+                     VMA_ALLOCATION_CREATE_HOST_ACCESS_RANDOM_BIT,
+            .usage = VMA_MEMORY_USAGE_AUTO_PREFER_HOST};
+        VkBuffer buffer{};
+        VmaAllocation allocation{};
+        VmaAllocationInfo info{};
+        if (vmaCreateBuffer(instance.GetAllocator(), &buffer_ci, &alloc_ci, &buffer, &allocation,
+                            &info) == VK_SUCCESS) {
+            const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,
+                                          .srcAccessMask = vk::AccessFlagBits2::eMemoryWrite,
+                                          .dstStageMask = vk::PipelineStageFlagBits2::eTransfer,
+                                          .dstAccessMask = vk::AccessFlagBits2::eTransferRead};
+            cmdbuf.pipelineBarrier2({.memoryBarrierCount = 1, .pMemoryBarriers = &done});
+            std::array<vk::BufferImageCopy, grid * grid> regions{};
+            for (u32 y = 0; y < grid; ++y) {
+                for (u32 x = 0; x < grid; ++x) {
+                    regions[y * grid + x] = vk::BufferImageCopy{
+                        .bufferOffset = (y * grid + x) * 4,
+                        .imageSubresource = {vk::ImageAspectFlagBits::eColor, 0, 0, 1},
+                        .imageOffset = {s32((x * 2 + 1) * frame->width / (grid * 2)),
+                                        s32((y * 2 + 1) * frame->height / (grid * 2)), 0},
+                        .imageExtent = {1, 1, 1}};
+                }
+            }
+            cmdbuf.copyImageToBuffer(frame->image, vk::ImageLayout::eGeneral, buffer, regions);
+            static u64 probe_frame = 0;
+            const u64 number = ++probe_frame;
+            const bool from_proxy = image_size.width > 1920 && image_size.height > 1080 &&
+                                    image_size.height * 16 == image_size.width * 9;
+            draw_scheduler.DeferPriorityOperation([allocator = instance.GetAllocator(), buffer,
+                                                   allocation, info, number, from_proxy,
+                                                   w = image_size.width, h = image_size.height,
+                                                   upscaled, addr = cpu_address] {
+                vmaInvalidateAllocation(allocator, allocation, 0, VK_WHOLE_SIZE);
+                const auto* px = static_cast<const u8*>(info.pMappedData);
+                u32 sum = 0;
+                for (u32 i = 0; i < grid * grid; ++i) {
+                    sum += px[i * 4] + px[i * 4 + 1] + px[i * 4 + 2];
+                }
+                const float mean = float(sum) / (grid * grid * 3);
+                // Every presented frame: brightness and time since the previous one, so that
+                // a flicker shows as alternating values (compare "Upscaler frame" lines).
+                static auto last_time = std::chrono::steady_clock::now();
+                const auto now_time = std::chrono::steady_clock::now();
+                const float ms = std::chrono::duration<float, std::milli>(now_time - last_time).count();
+                last_time = now_time;
+                static float previous = 0.0f;
+                std::printf("Present %llu buf %llx: mean %.1f%s, %.1f ms, source %ux%u%s%s\n",
+                            (unsigned long long)number, (unsigned long long)addr, mean,
+                            previous > 8.0f && (mean < previous * 0.8f || mean > previous * 1.25f)
+                                ? " JUMP" : "",
+                            ms, w, h, from_proxy ? " (render-size proxy)" : "",
+                            upscaled ? " (upscaler display)" : "");
+                previous = mean;
+                vmaDestroyBuffer(allocator, buffer, allocation);
+            });
+        }
+    }
     if (frame_dump) {
         // The presented image as the swapchain blit reads it (General after the pass).
         const vk::MemoryBarrier2 done{.srcStageMask = vk::PipelineStageFlagBits2::eAllCommands,

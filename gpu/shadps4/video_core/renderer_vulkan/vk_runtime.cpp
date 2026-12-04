@@ -194,9 +194,11 @@ void Runtime::InlineData(VideoCore::Buffer* dst, u64 offset, u32 value) {
 
 bool Runtime::Transit(VideoCore::Image* image, vk::ImageLayout dst_layout,
                       vk::PipelineStageFlags2 dst_stage, vk::AccessFlags2 dst_access,
-                      std::optional<VideoCore::SubresourceRange> subres_range) {
+                      std::optional<VideoCore::SubresourceRange> subres_range, bool contents_may_change) {
     BeforeImageAccess();
-    if (scene_targets) scene_targets->NativeAccess(*image, dst_access);
+    // A depth attachment can be loaded and stored without changing any values.
+    // Keep the Vulkan barrier, but retain the other resolution's depth in that case.
+    if (scene_targets) scene_targets->NativeAccess(*image, contents_may_change ? dst_access : vk::AccessFlags2{});
     const size_t prev_num_barriers = static_cast<size_t>(image_barriers.size());
     image->GetBarriers(image_barriers, dst_layout, dst_access, dst_stage, subres_range);
     return image_barriers.size() != prev_num_barriers;

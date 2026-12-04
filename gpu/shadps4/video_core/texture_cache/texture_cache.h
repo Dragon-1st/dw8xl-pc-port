@@ -131,6 +131,13 @@ public:
 
     /// Schedules a copy of pending images for download back to CPU memory.
     void ProcessDownloadImages();
+    /// sanctuary: see stale_suspended.
+    void SuspendStaleReadbacks(bool suspend) {
+        if (stale_suspended.exchange(suspend) != suspend && stale_readbacks_setting) {
+            std::printf("GPU: stale readbacks %s (scene at %s size)\n",
+                        suspend ? "off" : "on", suspend ? "another" : "the guest's");
+        }
+    }
     bool ResolveReadbacks(VAddr address, u64 size, bool assume_locks = true,
                           ReadbackSource source = ReadbackSource::Unknown);
     void CancelReadbacks(VAddr address, u64 size);
@@ -499,10 +506,17 @@ private:
     /// sanctuary: SANCTUARY_STALE_READBACK=1 (needs deferred readbacks). A pending copy only blocks CPU
     /// writes: CPU reads see the version the GPU published last (one frame late) instead of
     /// waiting for the GPU. Writes still wait, so no byte is lost.
-    const bool stale_readbacks = deferred_readbacks && [] {
+    const bool stale_readbacks_setting = deferred_readbacks && [] {
         const char* value = std::getenv("SANCTUARY_STALE_READBACK");
         return value && value[0] == '1';
     }();
+    /// sanctuary: off while the scene renders at another size than the guest's (scene proxies):
+    /// DW8XL's exposure, read a frame late from those frames, alternated with the display
+    /// buffers (the picture flickered at 2560x1440 / 3840x2160).
+    std::atomic<bool> stale_suspended{false};
+    bool StaleReadbacks() const {
+        return stale_readbacks_setting && !stale_suspended.load(std::memory_order_relaxed);
+    }
     template <bool track>
     void WatchReadback(VAddr address, u64 size);
     struct ReadbackImageStat {

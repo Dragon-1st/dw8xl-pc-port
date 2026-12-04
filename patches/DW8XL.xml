@@ -12,7 +12,7 @@
     <TitleID>
         <ID>CUSA00159</ID>
     </TitleID>
-    <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Resolution Patch" Params="render_width render_height render_aspect camera_aspect small_fonts big_heap" Note="Renders at render_width x render_height (experimental); camera_aspect also writes the cameras' aspect ratio (render_aspect, width / height)." Author="DW8XL Port" PatchVer="0.1" AppVer="01.00" AppElf="eboot.bin" isEnabled="false">
+    <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Resolution Patch" Params="render_width render_height render_aspect camera_aspect small_fonts big_heap" Note="Renders at render_width x render_height; camera_aspect also writes the cameras' aspect ratio (render_aspect, width / height)." Author="DW8XL Port" PatchVer="0.1" AppVer="01.00" AppElf="eboot.bin" isEnabled="false">
         <PatchList>
             <Line Type="bytes" Address="0x00d1ae3b" Value="{param:render_width:u32}" Pattern="6f 84 05 00 48 8d 5d 90 c7 85 38 ff ff ff 80 07 00 00" At="14"/>
             <Line Type="bytes" Address="0x00d1ae45" Value="{param:render_height:u32}" Pattern="38 ff ff ff 80 07 00 00 c7 85 3c ff ff ff 38 04 00 00" At="14"/>

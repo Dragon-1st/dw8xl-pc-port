@@ -308,7 +308,6 @@ bool TemporalUpscaler::OnFrameStart() {
     const int preset = SanctuarySettings::RenderPreset();
     if (applied_preset != preset || settings.upscaler == SanctuarySettings::UpscalerOff) failed = false;
     const bool active = Active();
-    const bool jitter_on = active && settings.jitter && !SanctuaryToggle::Disabled(1u << 25);
     const int upscaler = settings.upscaler.load();
     const int output = settings.output_res.load();
     const bool output_changed = !scaled_session && applied_output != output;
@@ -319,6 +318,11 @@ bool TemporalUpscaler::OnFrameStart() {
         failed = false;
         fsr4_failed = false;
     }
+    // DW8XL's enlarged native scene is presented directly. RunBeforePost skips
+    // scaled output, so there is no temporal resolve to undo per-frame jitter.
+    const bool direct_dw8 = Dw8Layout() && !scaled_session && Scaled();
+    const bool jitter_on = active && !direct_dw8 && settings.jitter &&
+                           !SanctuaryToggle::Disabled(1u << 25);
     const bool changed = output_changed || applied_preset != preset || active != last_active ||
                          jitter_on != last_jitter || applied_upscaler != upscaler;
     if (applied_upscaler != upscaler) {
@@ -336,6 +340,7 @@ bool TemporalUpscaler::OnFrameStart() {
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
     }
+    texture_cache.SuspendStaleReadbacks(scene_targets.Reduced());
     SanctuarySettings::Get().active_render_width = Scaled() ? render_width : scene_targets.Size().width;
     SanctuarySettings::Get().active_render_height = Scaled() ? render_height : scene_targets.Size().height;
     if (changed || !dispatched_last_frame) reset = true;
@@ -1758,11 +1763,23 @@ void TemporalUpscaler::Run() {
     }
 
     const auto now = std::chrono::steady_clock::now();
-    float frame_ms = std::chrono::duration<float, std::milli>(now - last_frame).count();
-    if (frame_ms <= 0.0f || frame_ms > 200.0f) {
-        frame_ms = 16.6f;
-    }
+    // A hitch is elapsed scene time too. Reporting it as a 60 Hz frame makes
+    // temporal exposure and history respond on the wrong time scale.
+    const float elapsed_ms = std::chrono::duration<float, std::milli>(now - last_frame).count();
+    const float frame_ms = last_frame == std::chrono::steady_clock::time_point{}
+                               ? 16.6f : std::clamp(elapsed_ms, 0.001f, 1000.0f);
+    if (elapsed_ms >= 1000.0f) reset = true;
     last_frame = now;
+    // SANCTUARY_BLACK_FRAMES=1 (diagnostics for flicker): each upscaler frame's time and reset.
+    static const bool trace_frames = [] {
+        const char* v = std::getenv("SANCTUARY_BLACK_FRAMES");
+        return v && v[0] == '1';
+    }();
+    if (trace_frames) {
+        static u64 runs = 0;
+        std::printf("Upscaler frame %llu: %.1f ms%s%s\n", (unsigned long long)++runs, frame_ms,
+                    reset ? " reset" : "", reduced ? " reduced" : "");
+    }
 
     bool dispatched = false;
     if (SanctuarySettings::Get().upscaler == SanctuarySettings::UpscalerTaa) {
@@ -1954,6 +1971,9 @@ void TemporalUpscaler::Run() {
         cmdbuf.pushConstants(*merge_pipeline_layout, vk::ShaderStageFlagBits::eCompute, 0,
                              sizeof(mode), &mode);
         cmdbuf.dispatch((ow + 7) / 8, (oh + 7) / 8, 1);
+    } else if (tonemapped) {
+        // The game's post-processing still consumes this image on provider failure.
+        scene_pass(2);
     }
 }
 

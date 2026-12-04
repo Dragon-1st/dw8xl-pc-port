@@ -57,7 +57,11 @@ public:
         return debug_overlay ||
                SanctuarySettings::Get().gtao.load(std::memory_order_relaxed) != SanctuarySettings::GtaoOff ||
                (for_upscaler &&
-                SanctuarySettings::Get().upscaler.load(std::memory_order_relaxed) != SanctuarySettings::UpscalerOff);
+                (SanctuarySettings::Get().upscaler.load(std::memory_order_relaxed) != SanctuarySettings::UpscalerOff ||
+                 // DW8XL at 2560x1440 / 3840x2160 output: the scene is drawn at that size (scene
+                 // proxies, started at the G-buffer this class finds) also without an upscaler.
+                 (Dw8Layout() && SanctuarySettings::Get().output_res.load(std::memory_order_relaxed) !=
+                                     SanctuarySettings::OutputDefault)));
     }
 
     /// Both cameras and the scene depth of the current frame are known.

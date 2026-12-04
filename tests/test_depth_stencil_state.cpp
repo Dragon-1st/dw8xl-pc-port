@@ -64,13 +64,20 @@ int main() {
         regs->depth_control.stencil_ref_func = AmdGpu::CompareFunc::Less;
         const auto state = GetEffectiveDepthStencilState(*regs);
         assert(state.needs_attachment && state.stencil_test_enable);
+        assert(!state.stencil_write_enable);
         regs = DepthRegs();
         AddStencil(*regs);
         regs->stencil_control.stencil_zpass_front = AmdGpu::StencilFunc::ReplaceTest;
         regs->stencil_ref_front.stencil_write_mask = 0xff;
         assert(GetEffectiveDepthStencilState(*regs).needs_attachment);
+        assert(GetEffectiveDepthStencilState(*regs).stencil_write_enable);
         regs->stencil_ref_front.stencil_write_mask = 0;
         assert(!GetEffectiveDepthStencilState(*regs).needs_attachment);
+        regs->stencil_control.stencil_zpass_back = AmdGpu::StencilFunc::ReplaceTest;
+        regs->stencil_ref_back.stencil_write_mask = 0xff;
+        assert(!GetEffectiveDepthStencilState(*regs).stencil_write_enable);
+        regs->depth_control.backface_enable = 1;
+        assert(GetEffectiveDepthStencilState(*regs).stencil_write_enable);
     }
     // HTILE maintenance needs the attachment only when it forces valid data.
     {

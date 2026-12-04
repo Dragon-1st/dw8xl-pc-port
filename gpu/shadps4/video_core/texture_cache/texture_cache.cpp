@@ -48,7 +48,7 @@ TextureCache::TextureCache(const Vulkan::Instance& instance_, Vulkan::Scheduler&
 
     std::printf("GPU: deferred image readback %s (64 copies, 64 MiB pending limit)%s\n",
                 deferred_readbacks ? "enabled" : "disabled",
-                stale_readbacks ? "; CPU reads use the previous frame's copy" : "");
+                stale_readbacks_setting ? "; CPU reads use the previous frame's copy" : "");
 
     u32 max_samplers = instance.GetMaxSamplerAllocationCount();
     trigger_gc_samplers = max_samplers * 3 / 4;
@@ -88,7 +88,7 @@ TextureCache::~TextureCache() {
 
 template <bool track>
 void TextureCache::WatchReadback(VAddr address, u64 size) {
-    if (stale_readbacks) {
+    if (StaleReadbacks()) {
         tracker.UpdatePageWatchers<track, false>(address, size);
     } else {
         tracker.UpdatePageWatchers<track, true>(address, size);
@@ -118,7 +118,7 @@ bool TextureCache::ResolveReadbacks(VAddr address, u64 size, bool assume_locks,
         // Stale mode, byte rule: a game may write every frame to the page that holds a
         // 1x1 exposure copy, but not to its bytes. That write need not wait for the GPU: the
         // copy only stops protecting its page and is still published when the GPU is done.
-        if (stale_readbacks && source == ReadbackSource::CpuWrite) {
+        if (StaleReadbacks() && source == ReadbackSource::CpuWrite) {
             readbacks_released += pending_readbacks.ReleaseOutside(address, size, 64_KB,
                 [this](auto& entry) { WatchReadback<false>(entry.address, entry.size); });
         }
@@ -309,7 +309,7 @@ void TextureCache::ProcessDownloadImages() {
                 readbacks_queued = readbacks_completed = readbacks_waited = readbacks_canceled = 0;
                 readbacks_peak_bytes = pending_readbacks.Bytes();
                 readback_sources.Report(stdout);
-                if (stale_readbacks) {
+                if (stale_readbacks_setting) {
                     std::printf("Readback byte rule: %llu CPU writes went on without waiting\n",
                                 static_cast<unsigned long long>(readbacks_released));
                     readbacks_released = 0;

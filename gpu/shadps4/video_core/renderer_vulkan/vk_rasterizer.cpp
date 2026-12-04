@@ -3353,6 +3353,7 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     sig.mrt_mask = key.mrt_mask;
     sig.num_samples = key.num_samples;
     sig.motion = key.motion_vectors;
+    sig.gbuffer_draw = gbuffer_draw;
     sig.scene_started = scene_started;
     sig.raster_scaling = upscaler->RasterScaling();
     sig.upscaler_state = upscaler->RedirectState();
@@ -3360,6 +3361,7 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
     std::memcpy(&sig.depth_control, &regs.depth_control, sizeof(u32));
     sig.depth_valid = regs.depth_buffer.DepthValid();
     sig.stencil_valid = regs.depth_buffer.StencilValid();
+    sig.stencil_write = db_desc.first && GetEffectiveDepthStencilState(regs).stencil_write_enable;
     return sig;
 }
 
@@ -3522,7 +3524,9 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     std::pair<vk::ImageView, vk::ImageLayout> original_color{};
     const auto& regs = Regs();
     const auto& key = pipeline->GetGraphicsKey();
-    if (std::popcount(key.mrt_mask & 0x7f) >= 5 && db_desc.first &&
+    // DW8XL's G-buffer has three targets (gbuffer_draw, PrepareRenderState).
+    if ((std::popcount(key.mrt_mask & 0x7f) >= 5 || (Dw8Layout() && gbuffer_draw)) &&
+        db_desc.first &&
         scene_targets->EligibleScene(texture_cache.GetImage(db_desc.first))) scene_started = true;
     // A proxy attachment cannot represent MSAA or a feedback loop that reads the
     // same image through the guest's native descriptor during this draw.
@@ -3706,12 +3710,15 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
             census.depth_layout = vk::to_string(new_layout);
             census.depth_size = {image.info.size.width, image.info.size.height};
         }
+        const auto ds = GetEffectiveDepthStencilState(regs);
+        const bool contents_may_change = is_depth_clear || is_stencil_clear ||
+                                         ds.depth_write_enable || ds.stencil_write_enable;
         if (!reduced) needs_barrier |= runtime.Transit(&image, new_layout,
                                          vk::PipelineStageFlagBits2::eEarlyFragmentTests |
                                              vk::PipelineStageFlagBits2::eLateFragmentTests,
                                          vk::AccessFlagBits2::eDepthStencilAttachmentWrite |
                                              vk::AccessFlagBits2::eDepthStencilAttachmentRead,
-                                         desc.view_info.range);
+                                         desc.view_info.range, contents_may_change);
 
         state.width = std::min<u32>(state.width, image.info.size.width);
         state.height = std::min<u32>(state.height, image.info.size.height);
@@ -3735,7 +3742,7 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         }
 
         if (reduced) {
-            const auto target = scene_targets->Attachment(image_id, desc.view_info);
+            const auto target = scene_targets->Attachment(image_id, desc.view_info, contents_may_change);
             attachment.image_view = target.view;
             attachment.image_layout = target.layout;
         }

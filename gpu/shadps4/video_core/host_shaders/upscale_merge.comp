@@ -35,6 +35,11 @@ void main() {
     }
     const vec4 original = imageLoad(scene, pixel);
     vec3 color = imageLoad(upscaled, pixel).rgb;
+    // Both images are still in the same color space here. A fallback sample
+    // needs the same inverse tonemap as a valid sample before the game's post.
+    if (!Finite(color)) {
+        color = Finite(original.rgb) ? original.rgb : vec3(0.0);
+    }
     if ((mode & 0x100u) != 0u && Finite(color)) {
         color = clamp(color, vec3(0.0), vec3(1.0));
         color /= max(1.0 - max(max(color.r, color.g), color.b), 1.0 / 1024.0);
@@ -51,11 +56,6 @@ void main() {
         const bool object = object_size == size && texelFetch(objects, source, 0).b > 0.99;
         const float luma = dot(min(color, vec3(1.0)), vec3(0.3, 0.6, 0.1));
         color = vec3(luma * 0.3) + vec3(clamp(abs(mv) / 8.0, 0.0, 1.0), object ? 0.6 : 0.0);
-    }
-    // A non-finite upscaler pixel keeps the game's: DW8XL averages the scene for its exposure,
-    // and one NaN pixel there (fire event, Changshan) made whole frames black.
-    if (debug == 0u && !Finite(color)) {
-        color = Finite(original.rgb) ? original.rgb : vec3(0.0);
     }
     imageStore(scene, pixel, vec4(min(color, vec3(65504.0)), original.a));
 }

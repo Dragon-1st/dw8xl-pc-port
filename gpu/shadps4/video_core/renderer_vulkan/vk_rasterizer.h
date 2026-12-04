@@ -60,6 +60,11 @@ public:
         return *frame_generation;
     }
 
+    /// sanctuary: the scene proxies (render resolution other than the guest's 1920x1080).
+    [[nodiscard]] SceneTargets& GetSceneTargets() noexcept {
+        return *scene_targets;
+    }
+
     [[nodiscard]] VideoCore::TextureCache& GetTextureCache() noexcept {
         return texture_cache;
     }
@@ -193,6 +198,7 @@ private:
         u32 num_samples = 0;
         std::array<u8, AmdGpu::NUM_COLOR_BUFFERS> color_samples{};
         bool motion = false;
+        bool gbuffer_draw = false;
         bool scene_started = false;
         bool raster_scaling = false;
         u64 upscaler_state = 0;
@@ -200,6 +206,7 @@ private:
         u32 depth_control = 0;
         bool depth_valid = false;
         bool stencil_valid = false;
+        bool stencil_write = false;
         bool operator==(const BeginSignature&) const = default;
     };
     BeginSignature MakeBeginSignature(const GraphicsPipeline* pipeline) const;
