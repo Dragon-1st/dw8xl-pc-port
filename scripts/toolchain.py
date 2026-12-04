@@ -12,6 +12,12 @@ import urllib.request
 import zipfile
 from pathlib import Path
 
+try:
+    from i18n import tr          # launcher/i18n.py: the launcher's UI language
+except ImportError:              # run without the launcher
+    def tr(text):
+        return text
+
 MSYS2_URL = 'https://repo.msys2.org/distrib/msys2-x86_64-latest.sfx.exe'
 # Optional download mirrors (the official servers are slow from mainland China). pacman still
 # falls back to the official servers listed after the mirror.
@@ -75,7 +81,7 @@ class Toolchain:
             parent = self.root.parent
             parent.mkdir(parents=True, exist_ok=True)
             archive = parent / 'msys2-base.sfx.exe'
-            progress('下载 MSYS2 …')
+            progress(tr('下载 MSYS2 …'))
             url = f'{self.mirror}/distrib/msys2-x86_64-latest.sfx.exe' if self.mirror else MSYS2_URL
             log(f'Downloading {url}')
             with urllib.request.urlopen(url, timeout=60) as response, open(archive, 'wb') as out:
@@ -85,23 +91,23 @@ class Toolchain:
                     out.write(chunk)
                     done += len(chunk)
                     if total:
-                        progress(f'下载 MSYS2 … {done * 100 // total}%')
-            progress('解压 MSYS2 …')
+                        progress(tr('下载 MSYS2 … {}%').format(done * 100 // total))
+            progress(tr('解压 MSYS2 …'))
             stream([archive, '-y', f'-o{parent}'], log)     # creates parent/msys64
             archive.unlink(missing_ok=True)
-            progress('初始化 MSYS2 …')
+            progress(tr('初始化 MSYS2 …'))
             self.bash('true', log)                         # first start: keyring, home folder
         self.set_mirror(log)
         # pacman's signing keyring: the first interactive start makes it, a headless one does not.
-        progress('初始化软件包密钥 …')
+        progress(tr('初始化软件包密钥 …'))
         self.bash('[ -d /etc/pacman.d/gnupg ] || { pacman-key --init && pacman-key --populate; }', log)
-        progress('更新软件包数据库 …')
+        progress(tr('更新软件包数据库 …'))
         self.bash('pacman -Syu --noconfirm --disable-download-timeout', log)
         self.bash('pacman -Syu --noconfirm --disable-download-timeout', log)  # after a core update
-        progress('安装编译工具与依赖库（约 1.5 GB）…')
+        progress(tr('安装编译工具与依赖库（约 1.5 GB）…'))
         self.bash('pacman -S --needed --noconfirm --disable-download-timeout ' + ' '.join(PACKAGES), log)
         if not self.ready():
-            raise BuildError('工具链安装不完整')
+            raise BuildError(tr('工具链安装不完整'))
 
     def set_mirror(self, log):
         """Puts the chosen mirror first in pacman's server lists (or removes it again). The line
@@ -164,10 +170,10 @@ def forget_moved_build(source, log):
 
 def build(toolchain, source, log, progress=lambda text: None):
     """bash build.sh in `source`; returns the built dw8xl-runtime.exe."""
-    progress('编译运行时（首次约 15–30 分钟）…')
+    progress(tr('编译运行时（首次约 15–30 分钟）…'))
     forget_moved_build(source, log)
     toolchain.bash(f"cd '{posix(source)}' && bash build.sh", log)
     exe = Path(source) / 'out' / 'dw8xl-runtime.exe'
     if not exe.is_file():
-        raise BuildError('没有生成 dw8xl-runtime.exe')
+        raise BuildError(tr('没有生成 dw8xl-runtime.exe'))
     return exe
