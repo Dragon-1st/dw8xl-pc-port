@@ -340,7 +340,12 @@ bool TemporalUpscaler::OnFrameStart() {
         render_width = scene_targets.Size().width;
         render_height = scene_targets.Size().height;
     }
-    texture_cache.SuspendStaleReadbacks(scene_targets.Reduced());
+    // sanctuary: the proxy-size flicker came from the 1D/2D exposure image (now aliased, see
+    // texture_cache/aliasing.cpp), not from stale readbacks, so a scene proxy no longer suspends
+    // them: every 2K/4K frame used to wait for the GPU once more for nothing.
+    // SANCTUARY_SUSPEND_PROXY_READBACKS=1 brings the old workaround back (A/B if flicker returns).
+    static const bool suspend_proxy = std::getenv("SANCTUARY_SUSPEND_PROXY_READBACKS") != nullptr;
+    texture_cache.SuspendStaleReadbacks(suspend_proxy && scene_targets.Reduced());
     SanctuarySettings::Get().active_render_width = Scaled() ? render_width : scene_targets.Size().width;
     SanctuarySettings::Get().active_render_height = Scaled() ? render_height : scene_targets.Size().height;
     if (changed || !dispatched_last_frame) reset = true;

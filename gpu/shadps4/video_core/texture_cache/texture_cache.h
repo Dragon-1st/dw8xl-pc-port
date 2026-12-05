@@ -510,9 +510,11 @@ private:
         const char* value = std::getenv("SANCTUARY_STALE_READBACK");
         return value && value[0] == '1';
     }();
-    /// sanctuary: off while the scene renders at another size than the guest's (scene proxies):
-    /// DW8XL's exposure, read a frame late from those frames, alternated with the display
-    /// buffers (the picture flickered at 2560x1440 / 3840x2160).
+    /// sanctuary: suspends the stale (one frame late) readbacks while the scene renders at another
+    /// size than the guest's. It used to be on for DW8XL's 2K/4K proxies, because the exposure,
+    /// read a frame late, alternated with the display buffers and the picture flickered; the real
+    /// cause was the 1D/2D exposure image aliasing (see aliasing.cpp), fixed in 1129e68, so the
+    /// suspension is now opt-in only (SANCTUARY_SUSPEND_PROXY_READBACKS=1).
     std::atomic<bool> stale_suspended{false};
     bool StaleReadbacks() const {
         return stale_readbacks_setting && !stale_suspended.load(std::memory_order_relaxed);
