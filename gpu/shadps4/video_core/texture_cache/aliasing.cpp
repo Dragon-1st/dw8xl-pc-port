@@ -4,6 +4,7 @@
 #include <algorithm>
 #include <optional>
 
+#include "video_core/amdgpu/resource.h"
 #include "video_core/texture_cache/aliasing.h"
 #include "video_core/texture_cache/host_compatibility.h"
 #include "video_core/texture_cache/image_info.h"
@@ -11,12 +12,30 @@
 
 namespace VideoCore {
 
+namespace {
+/// sanctuary: one row as a 2D render target and as a 1D texture (DW8XL's 1x1 exposure: a 2D
+/// target the post passes sample as 1D). Separate host images, the same memory.
+bool SameRowType(const ImageInfo& a, const ImageInfo& b) {
+    using AmdGpu::ImageType;
+    const auto plain = [](const ImageInfo& i) {
+        return (i.type == ImageType::Color1D || i.type == ImageType::Color2D) &&
+               i.size.height == 1 && i.size.depth == 1 && i.resources.layers == 1;
+    };
+    return plain(a) && plain(b);
+}
+} // namespace
+
+bool AliasNeedsBufferCopy(const ImageInfo& src, const ImageInfo& dst) {
+    return src.type != dst.type;
+}
+
 std::optional<Extent3D> GetAliasCopyExtent(const ImageInfo& src, const ImageInfo& dst) {
     const bool same_layout =
         src.guest_address == dst.guest_address && src.num_bits == dst.num_bits &&
         src.num_samples == dst.num_samples && !src.props.is_depth && !dst.props.is_depth &&
         src.props.is_block == dst.props.is_block && src.props.is_pow2 == dst.props.is_pow2 &&
-        src.type == dst.type && src.pitch == dst.pitch && src.tile_mode == dst.tile_mode &&
+        (src.type == dst.type || SameRowType(src, dst)) && src.pitch == dst.pitch &&
+        src.tile_mode == dst.tile_mode &&
         src.array_mode == dst.array_mode && src.bank_swizzle == dst.bank_swizzle &&
         src.alt_tile == dst.alt_tile;
     if (!same_layout) {

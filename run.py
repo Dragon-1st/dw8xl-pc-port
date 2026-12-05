@@ -225,7 +225,11 @@ def main():
     # launcher would otherwise not pass on. Counted as set by the caller.
     debug_env = data / 'debug_env.txt'
     if debug_env.is_file():
-        for line in debug_env.read_text(encoding='utf-8').splitlines():
+        # Notepad may save with a byte order mark (UTF-8) or as UTF-16 ("Unicode").
+        raw = debug_env.read_bytes()
+        text = raw.decode('utf-16') if raw[:2] in (b'\xff\xfe', b'\xfe\xff') else \
+            raw.decode('utf-8-sig', errors='replace')
+        for line in text.splitlines():
             key, sep, value = line.strip().partition('=')
             if sep and key.startswith('SANCTUARY_'):
                 env[key] = value

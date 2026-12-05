@@ -13,5 +13,7 @@ struct ImageInfo;
 
 [[nodiscard]] std::optional<Extent3D> GetAliasCopyExtent(const ImageInfo& src,
                                                          const ImageInfo& dst);
+/// The aliases are of different host image types (1D and 2D): copied through a buffer.
+[[nodiscard]] bool AliasNeedsBufferCopy(const ImageInfo& src, const ImageInfo& dst);
 
 } // namespace VideoCore

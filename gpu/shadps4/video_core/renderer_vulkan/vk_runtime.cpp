@@ -7,6 +7,7 @@
 #include "video_core/renderer_vulkan/liverpool_to_vk.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
+#include "video_core/texture_cache/aliasing.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
@@ -262,6 +263,15 @@ void Runtime::UploadImage(VideoCore::Image* dst, const VideoCore::Buffer* src,
 
 void Runtime::CopyAliasImage(VideoCore::Image* src, VideoCore::Image* dst,
                              const vk::Extent3D& extent) {
+    // sanctuary: a 1D and a 2D image of one row (VideoCore::AliasNeedsBufferCopy): vkCmdCopyImage
+    // needs the same image type.
+    if (VideoCore::AliasNeedsBufferCopy(src->info, dst->info)) {
+        const u64 size = Common::AlignUp(
+            std::max<u64>(src->GetHostImageSize(), dst->GetHostImageSize()), 256);
+        const auto copy_ref = staging_pool.Request(size, VideoCore::MemoryType::DeviceLocal);
+        CopyImageWithBuffer(src, dst, copy_ref.buffer, copy_ref.offset);
+        return;
+    }
     SetBackingSamples(src, src->info.num_samples);
     SetBackingSamples(dst, dst->info.num_samples);
     scheduler.EndRendering();

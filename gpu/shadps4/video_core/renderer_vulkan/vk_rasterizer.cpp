@@ -4110,6 +4110,23 @@ bool Dw8FitSprite(u64 ps_hash) {
     static const std::vector<u64> hashes = HashList("SANCTUARY_WIDE_FIT_PS", "32ab3bfbd073d392");
     return std::find(hashes.begin(), hashes.end(), ps_hash) != hashes.end();
 }
+// Story stage page: the background and officer model are drawn at 16:9 into a full-width
+// picture, which this shader copies over the full width: fitted into the centered 16:9 area like
+// the menu around it. The vertex shader is the game's generic full-screen pass (also used by the
+// battle's post effects), so the pixel shader picks the copy. SANCTUARY_WIDE_CENTER_PS overrides it.
+bool Dw8CenterCopy(u64 vs_hash, u64 ps_hash) {
+    static const std::vector<u64> hashes = HashList("SANCTUARY_WIDE_CENTER_PS",
+                                                    "e2091d07e05d21bc");
+    return vs_hash == 0x64d0a80d25ddb7f7ULL &&
+           std::find(hashes.begin(), hashes.end(), ps_hash) != hashes.end();
+}
+// The stage map in that picture is projected with the patched (wide) aspect around a fixed
+// off-center point at NDC x 0.4325: widened around that point to the 16:9 layout the copy above
+// expects.
+bool Dw8StageMap(u64 vs_hash, u64 ps_hash) {
+    return vs_hash == 0x263ff56e94384ba5ULL && ps_hash == 0xd67bd82128d58c0fULL;
+}
+constexpr float Dw8StageMapCenter = 0.4325f;
 } // namespace
 
 void Rasterizer::UpdateViewportScissorState(u64 vs_hash, u64 ps_hash) const {
@@ -4234,10 +4251,17 @@ void Rasterizer::UpdateViewportScissorState(u64 vs_hash, u64 ps_hash) const {
                     scissor_x_scale = wide.to / wide.from;
                     xscale *= scissor_x_scale;
                     xoffset *= scissor_x_scale;
-                } else if (full && sprite && (transformed_menu || Dw8FitSprite(ps_hash))) {
+                } else if (full && ((sprite && (transformed_menu || Dw8FitSprite(ps_hash))) ||
+                                    (!ui_shader && Dw8CenterCopy(vs_hash, ps_hash) &&
+                                     target.Pitch() >= u32(wide.to)))) {
                     xscale *= wide.from / wide.to;
-                    if (transformed_menu)
+                    if (transformed_menu || !ui_shader)
                         wide_shift = s16((wide.to - wide.from) / 2);
+                } else if (full && !ui_shader && Dw8StageMap(vs_hash, ps_hash) &&
+                           target.Pitch() >= u32(wide.to)) {
+                    const float k = wide.to / wide.from;
+                    xoffset -= Dw8StageMapCenter * xscale * (k - 1.0f);
+                    xscale *= k;
                 } else if (native && !sprite && regs.screen_scissor.bottom_right_x >= wide.to) {
                     xscale *= wide.to / wide.from;
                     xoffset *= wide.to / wide.from;
