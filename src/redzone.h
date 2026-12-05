@@ -20,6 +20,10 @@ typedef struct {
 void bbport_red_zone_protect(const char* boot_file, unsigned char* image, uint64_t image_size,
                              const BbRedZoneSegment* segments, uint64_t segment_count);
 
+/* Set before bbport_red_zone_protect when the ISA rewrite will run: instructions it rewrites
+ * (MOVBE, LZCNT, BMI1, F16C) are never copied into trampolines; their accesses stay in place. */
+extern int bbport_red_zone_keep_isa;
+
 #ifdef __cplusplus
 }
 #endif

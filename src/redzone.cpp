@@ -38,6 +38,8 @@
 #include <Zydis/Zydis.h>
 #include <xbyak/xbyak.h>
 
+extern "C" int bbport_red_zone_keep_isa = 0;
+
 #ifndef PROT_READ /* runtime_low_map protection bits (compat_win.h) */
 #define PROT_READ 1
 #define PROT_WRITE 2
@@ -682,6 +684,25 @@ void AnalyzeRedZoneLiveness(DecodedFunction& function) {
     }
 }
 
+/// MOVBE, LZCNT/TZCNT, BMI1 and F16C: what the ISA rewrite emulates on CPUs without them.
+bool IsIsaRewriteInstruction(const ZydisDecodedInstruction& instruction) {
+    switch (instruction.mnemonic) {
+    case ZYDIS_MNEMONIC_MOVBE:
+    case ZYDIS_MNEMONIC_LZCNT:
+    case ZYDIS_MNEMONIC_TZCNT:
+    case ZYDIS_MNEMONIC_ANDN:
+    case ZYDIS_MNEMONIC_BEXTR:
+    case ZYDIS_MNEMONIC_BLSI:
+    case ZYDIS_MNEMONIC_BLSMSK:
+    case ZYDIS_MNEMONIC_BLSR:
+    case ZYDIS_MNEMONIC_VCVTPH2PS:
+    case ZYDIS_MNEMONIC_VCVTPS2PH:
+        return true;
+    default:
+        return false;
+    }
+}
+
 bool EncodeRelocatedInstruction(const DecodedCodeInstruction& decoded,
                                 Xbyak::CodeGenerator& generator) {
     ZydisEncoderRequest request;
@@ -860,6 +881,15 @@ RedZonePatchResult PatchRedZoneMemoryInstructions(PatchModule* module, u64 segme
             const size_t trampoline_offset = module->trampoline_gen.getSize();
             if (module->trampoline_exhausted) {
                 return std::nullopt;
+            }
+            // The ISA rewrite (src/isa_rewrite.c) patches these in place afterwards: a copy in
+            // a trampoline would run the original instruction, which this CPU lacks.
+            if (bbport_red_zone_keep_isa) {
+                for (const auto* decoded : span.instructions) {
+                    if (IsIsaRewriteInstruction(decoded->instruction)) {
+                        return std::nullopt;
+                    }
+                }
             }
             try {
                 for (const auto* decoded : span.instructions) {

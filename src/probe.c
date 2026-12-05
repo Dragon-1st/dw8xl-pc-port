@@ -1241,6 +1241,7 @@ int main(int argc, char **argv) {
     printf("Guest TCB loads redirected to the TEB TLS slot: %" PRIu64 "\n", patch_tcb_loads(segments, ns));
     /* Windows writes exception records into the SysV red zone: faultable accesses of the game's
      * functions that keep data there go through trampolines (src/redzone.cpp). */
+    bbport_red_zone_keep_isa = isa_table != NULL;
     bbport_red_zone_protect(argv[1], image, size, (const BbRedZoneSegment *)segments, ns);
 #endif
     if (isa_table) {
