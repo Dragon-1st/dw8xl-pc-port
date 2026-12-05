@@ -88,8 +88,8 @@ public:
 
     void SetHDR(bool hdr);
 
-    /// sanctuary: VSync from the in-game menu (SanctuarySettings::vsync); recreates the swapchain when it
-    /// changed. Present thread only.
+    /// sanctuary: VSync and display mode from the in-game menu (SanctuarySettings); recreates the
+    /// swapchain when either changed what it was made with. Present thread only.
     void UpdateVsync();
 
     bool GetHDR() const {
@@ -115,6 +115,15 @@ private:
     /// Creates the image acquired and present ready semaphores
     void RefreshSemaphores();
 
+    /// sanctuary: whether a swapchain made now should refuse exclusive fullscreen.
+    bool WantsExclusiveOff() const;
+
+    /// sanctuary: acquires an image with a zero timeout right after a present (see Present).
+    void TryAcquireEarly();
+
+    /// sanctuary: waits until an early acquire left pending has signaled its fence.
+    void SettleEarlyAcquire();
+
 private:
     const Instance& instance;
     const Frontend::WindowSDL& window;
@@ -139,6 +148,11 @@ private:
     u32 image_index = 0;
     u32 frame_index = 0;
     bool needs_recreation = true;
+    bool exclusive_off = false; ///< sanctuary: the swapchain was made refusing exclusive fullscreen
+    /// sanctuary: an image was already acquired after the last present: image_index, the fence and the
+    /// semaphore of frame_index belong to it, early_result is what the acquire returned.
+    bool acquired_early = false;
+    vk::Result early_result = vk::Result::eSuccess;
     bool needs_hdr = false;    // The game requested HDR swapchain
     bool supports_hdr = false; // SC supports HDR output
 };

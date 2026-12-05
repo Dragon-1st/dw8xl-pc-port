@@ -8,10 +8,12 @@
 #include "common/assert.h"
 #include "common/logging/log.h"
 #include "core/emulator_settings.h"
+#include "sanctuary_graphics.h"
 #include "sanctuary_settings.h"
 #include "imgui/renderer/imgui_core.h"
 #include "sdl_window.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_platform.h"
 #include "video_core/renderer_vulkan/vk_swapchain.h"
 
 namespace Vulkan {
@@ -20,6 +22,25 @@ static constexpr vk::SurfaceFormatKHR SURFACE_FORMAT_HDR = {
     .format = vk::Format::eA2B10G10R10UnormPack32,
     .colorSpace = vk::ColorSpaceKHR::eHdr10St2084EXT,
 };
+
+/// sanctuary: SANCTUARY_ACQUIRE_FENCE=0 never waits for an acquired image on the CPU, =1 (default)
+/// always does (see AcquireNextImage).
+static bool UseAcquireFence() {
+    static const bool use = [] {
+        const char* env = std::getenv("SANCTUARY_ACQUIRE_FENCE");
+        return !(env && env[0] == '0');
+    }();
+    return use;
+}
+
+/// sanctuary: SANCTUARY_ACQUIRE_EARLY=0 turns off the acquire right after a present (see Present).
+static bool AcquireEarly() {
+    static const bool early = [] {
+        const char* env = std::getenv("SANCTUARY_ACQUIRE_EARLY");
+        return !(env && env[0] == '0');
+    }();
+    return early;
+}
 
 Swapchain::Swapchain(const Instance& instance_, const Frontend::WindowSDL& window_)
     : instance{instance_}, window{window_}, surface{CreateSurface(instance.GetInstance(), window)} {
@@ -54,7 +75,13 @@ void Swapchain::Create(u32 width_, u32 height_) {
     const vk::SharingMode sharing_mode =
         exclusive ? vk::SharingMode::eExclusive : vk::SharingMode::eConcurrent;
     const auto format = needs_hdr ? SURFACE_FORMAT_HDR : surface_format;
+    const bool was_exclusive_off = exclusive_off;
+    exclusive_off = WantsExclusiveOff();
+    if (exclusive_off != was_exclusive_off) {
+        std::printf("Swapchain: exclusive fullscreen %s\n", exclusive_off ? "refused" : "left to the driver");
+    }
     const vk::SwapchainCreateInfoKHR swapchain_info = {
+        .pNext = exclusive_off ? FullScreenExclusiveOff() : nullptr,
         .surface = surface,
         .minImageCount = image_count,
         .imageFormat = format.format,
@@ -107,28 +134,21 @@ void Swapchain::SetHDR(bool hdr) {
 
 bool Swapchain::AcquireNextImage() {
     vk::Device device = instance.GetDevice();
-    // sanctuary: the acquire also signals a fence, and this (present) thread waits for it before the
-    // blit is submitted (GitHub #103). The blit's wait on image_acquired then never holds the GPU
-    // queue: everything runs on one queue, and a driver that signals the semaphore only when the
-    // display lets go of the image (V-Sync, on the next refresh) stalled the game's own GPU work
-    // behind the blit. The game waits for that work every frame (readbacks, frames queued, GPU idle),
-    // so each frame took its frame time rounded up to whole refreshes: 60 FPS limit at 75 Hz,
-    // 2 x 13.3 ms = 37.5 FPS.
-    // Only with V-Sync (Fifo): with it off (Mailbox, Immediate) the image is given back without
-    // waiting for a refresh, and the CPU wait only added the present thread's own stalls on the
-    // GPU (or compositor) finishing an earlier frame: lower lows and more hitches (GitHub #106).
-    // SANCTUARY_ACQUIRE_FENCE=0: never (the semaphore alone, as in 0.7.4); =1: also without V-Sync.
-    static const int forced_fence = [] {
-        const char* env = std::getenv("SANCTUARY_ACQUIRE_FENCE");
-        return env && (env[0] == '0' || env[0] == '1') ? env[0] - '0' : -1;
-    }();
-    const bool use_fence = forced_fence >= 0 ? forced_fence == 1
-                                             : present_mode == vk::PresentModeKHR::eFifo ||
-                                                   present_mode == vk::PresentModeKHR::eFifoRelaxed;
-    const vk::Fence fence = use_fence ? image_acquired_fences[frame_index] : vk::Fence{};
-    vk::Result result =
-        device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
-                                   image_acquired[frame_index], fence, &image_index);
+    // sanctuary: the present thread waits on the CPU (a fence signaled with image_acquired) until the
+    // acquired image is really free, before the blit that waits for image_acquired is submitted.
+    // Everything runs on one queue, so a blit stuck waiting for the display would hold back the
+    // game's next GPU work too (GitHub #103), and some drivers (amdvlk, V-Sync off) failed outright
+    // when the GPU waited on an image they had not given back yet. To keep that wait short, the
+    // image is usually acquired already right after the previous present (TryAcquireEarly).
+    const vk::Fence fence = UseAcquireFence() ? image_acquired_fences[frame_index] : vk::Fence{};
+    vk::Result result;
+    if (acquired_early) {
+        acquired_early = false;
+        result = early_result;
+    } else {
+        result = device.acquireNextImageKHR(swapchain, std::numeric_limits<u64>::max(),
+                                            image_acquired[frame_index], fence, &image_index);
+    }
     if (fence && (result == vk::Result::eSuccess || result == vk::Result::eSuboptimalKHR)) {
         const auto wait_result = device.waitForFences(fence, true, std::numeric_limits<u64>::max());
         if (wait_result != vk::Result::eSuccess) {
@@ -175,8 +195,54 @@ bool Swapchain::Present() {
     }
 
     frame_index = (frame_index + 1) % image_count;
+    TryAcquireEarly();
 
     return !needs_recreation;
+}
+
+void Swapchain::TryAcquireEarly() {
+    // sanctuary: ask for the next image now, without waiting: the display usually has one free
+    // right after a present (always without V-Sync), and by the time the next frame needs it the
+    // fence has long signaled, so AcquireNextImage does not wait. If none is free yet, the next
+    // frame acquires as before.
+    if (needs_recreation || !AcquireEarly()) {
+        return;
+    }
+    const vk::Fence fence = UseAcquireFence() ? image_acquired_fences[frame_index] : vk::Fence{};
+    u32 index = 0;
+    const vk::Result result = instance.GetDevice().acquireNextImageKHR(
+        swapchain, 0, image_acquired[frame_index], fence, &index);
+    switch (result) {
+    case vk::Result::eSuccess:
+    case vk::Result::eSuboptimalKHR:
+        image_index = index;
+        early_result = result;
+        acquired_early = true;
+        break;
+    case vk::Result::eNotReady:
+    case vk::Result::eTimeout:
+        break;
+    default:
+        needs_recreation = true;
+        break;
+    }
+}
+
+void Swapchain::SettleEarlyAcquire() {
+    if (!acquired_early) {
+        return;
+    }
+    acquired_early = false;
+    if (UseAcquireFence()) {
+        const vk::Device device = instance.GetDevice();
+        (void)device.waitForFences(image_acquired_fences[frame_index], true, 1'000'000'000);
+        (void)device.resetFences(image_acquired_fences[frame_index]);
+    }
+}
+
+bool Swapchain::WantsExclusiveOff() const {
+    return instance.IsFullScreenExclusiveSupported() &&
+           SanctuarySettings::Get().display_mode != SanctuaryGraphics::Fullscreen;
 }
 
 void Swapchain::FindPresentFormat() {
@@ -240,14 +306,17 @@ void Swapchain::FindPresentMode() {
 }
 
 void Swapchain::UpdateVsync() {
-    if (SanctuarySettings::Get().vsync == vsync) {
+    const bool vsync_changed = SanctuarySettings::Get().vsync != vsync;
+    if (!vsync_changed && WantsExclusiveOff() == exclusive_off) {
         return;
     }
     if (const auto result = instance.GetDevice().waitIdle(); result != vk::Result::eSuccess) {
         LOG_WARNING(Render_Vulkan, "Failed to wait for the device before a VSync change: {}",
                     vk::to_string(result));
     }
-    FindPresentMode();
+    if (vsync_changed) {
+        FindPresentMode();
+    }
     Recreate(width, height);
 }
 
@@ -291,6 +360,7 @@ void Swapchain::Destroy() {
         LOG_WARNING(Render_Vulkan, "Failed to wait for device to become idle: {}",
                     vk::to_string(wait_result));
     }
+    SettleEarlyAcquire();
 
     for (auto& image_view : images_view) {
         device.destroyImageView(image_view);
