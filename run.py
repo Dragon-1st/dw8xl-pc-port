@@ -7,7 +7,6 @@ SANCTUARY_USER_DIR, ...). Extra arguments go to dw8xl-runtime.
 The in-game "Apply and restart" runs this script again through SANCTUARY_RESTART_COMMAND;
 `--after PID` waits for the previous game process to end first (its GPU device and memory).
 """
-import json
 import os
 from pathlib import Path
 import shlex
@@ -116,97 +115,6 @@ def find_executable(name):
         if candidate.is_file():
             return candidate
     return None
-
-
-D3_LANGUAGE_PACKS = {'17': 'ptBR', '1': 'enUS', '20': 'esMX', '2': 'frFR', '16': 'plPL', '8': 'ruRU',
-                     '3': 'esES', '4': 'deDE', '5': 'itIT', '18': 'enGB'}  # system language -> CPK prefix
-
-
-def d3_language(env, layers):
-    """Diablo III shows the text of the language packs it finds in CPKs/ (the US release: enUS,
-    frFR, esMX; the Brazilian one: ptBR, esMX). A language whose pack is missing becomes the first
-    one the dump has (Portuguese first), rather than a game without text."""
-    # layers: the game folders the runtime reads, the update first (an update can add packs).
-    have = {code for code, pack in D3_LANGUAGE_PACKS.items()
-            if any((Path(folder) / 'CPKs' / f'{pack}_Common.cpk').exists() for folder in layers)}
-    wanted = env.get('SANCTUARY_LANGUAGE', '1')
-    if not have or wanted in have:
-        return
-    chosen = next(code for code in D3_LANGUAGE_PACKS if code in have)
-    env['SANCTUARY_LANGUAGE'] = chosen
-    print(f'Language: {D3_LANGUAGE_PACKS.get(wanted, wanted)} is not in this dump; using {D3_LANGUAGE_PACKS[chosen]}',
-          flush=True)
-
-
-def d3_trophies(env, out):
-    """The trophy names for the on-screen notices: assets/trophies/Diablo_III.json (the PS4 list, by
-    trophy id) as out/trophies.tsv, which the runtime reads (SANCTUARY_TROPHY_LIST). The game's own
-    texts are encrypted with Sony's trophy key."""
-    source = PORT / 'assets' / 'trophies' / 'Diablo_III.json'
-    try:
-        trophies = json.loads(source.read_text(encoding='utf-8'))['trophies']
-        lines = [f"{t['id']}\t{t['tier']}\t{t['group']}\t{' '.join(str(t['name']).split())}\n"
-                 for t in trophies]
-        target = Path(out) / 'trophies.tsv'
-        target.write_text(''.join(lines), encoding='utf-8')
-    except (OSError, ValueError, KeyError, TypeError) as error:
-        print(f'Trophies: no names ({error})', flush=True)
-        return
-    env.setdefault('SANCTUARY_TROPHY_LIST', str(target))
-
-
-def graphics_ini(env):
-    """dw8xl.ini's values (the launcher's and the in-game menu's choices)."""
-    import graphics_options
-    return graphics_options.read_ini(env.get('SANCTUARY_CONFIG', ''))
-
-
-def d3_glyph_atlas(env, probe, game, out):
-    """Diablo III's button icons are in its own archives (CPKs), not WADs. With an Xbox style the GPU
-    core lays Xbox icons over its PlayStation textures (SANCTUARY_GLYPH_ATLAS): Blizzard's own Xbox
-    One art, which the PS4 game ships unused, made into glyph files from this game's
-    CPKs/ClientCommon.cpk (scripts/d3_glyphs.py, cached in out/glyphs); without it, the port's
-    own drawings (assets/glyphs/d3_xbox*.spg). The style follows SANCTUARY_GLYPH_STYLE (off, auto,
-    xbox); only xbox is drawn so far (auto picks it for an Xbox-style gamepad). Returns the style."""
-    # The launcher keeps its choice in dw8xl.ini (glyph_style); a style set by the caller wins.
-    choice = env.get('SANCTUARY_GLYPH_STYLE') or graphics_ini(env).get('glyph_style') or 'off'
-    if choice not in ('auto', 'xbox'):
-        return None
-    atlas = PORT / 'assets' / 'glyphs' / 'd3_xbox.spg'
-    try:
-        import gamepad
-        pad = ''
-        if choice == 'auto':
-            pad = subprocess.run([str(probe), '--gamepad'], stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
-                                 text=True, timeout=15, creationflags=no_console()).stdout
-        style, _faces, name = gamepad.resolve(choice, pad)
-    except Exception as error:  # noqa: BLE001  (icons only)
-        print(f'Glyphs: {error}; the game keeps its own button icons', flush=True)
-        return None
-    if style != 'xbox':
-        print('Glyphs: the game keeps its own (PlayStation) button icons', flush=True)
-        return None
-    files = []
-    if env.get('SANCTUARY_GLYPH_SOURCE', 'game') == 'game':
-        try:
-            import d3_glyphs
-            files = d3_glyphs.build(game, Path(out) / 'glyphs',
-                                    controller=env.get('SANCTUARY_GLYPH_CONTROLLER') != '0')
-        except Exception as error:  # noqa: BLE001  (icons only: the port's own drawings remain)
-            print(f'Glyphs: the game\'s Xbox One icons could not be read ({error})', flush=True)
-            files = []
-    source = "the game's own Xbox One icons"
-    if not files:
-        files = [p for p in (atlas, atlas.with_name('d3_xbox_prompt.spg')) if p.is_file()]
-        source = "the port's Xbox icons"
-    if not files:
-        print('Glyphs: the game keeps its own (PlayStation) button icons', flush=True)
-        return None
-    # The button atlas, the in-world prompt over people and objects (a texture of its own) and,
-    # unless SANCTUARY_GLYPH_CONTROLLER=0, the controller picture of the controls screen.
-    env['SANCTUARY_GLYPH_ATLAS'] = ';'.join(str(p) for p in files)
-    print(f'Glyphs: xbox{f" ({name})" if name else ""}, {source} over the game\'s PlayStation ones', flush=True)
-    return 'xbox'
 
 
 def main():
@@ -358,10 +266,7 @@ def main():
                 isa_args = ['--isa-rewrite', str(out / 'isa-rewrite.bin')]
         run_script('content_profile.py', game, '--out', out, '--sku', env.get('SANCTUARY_CONTENT_SKU', 'full'))
         # Add-ons installed beside the game, as <game folder>/../addcont/<TITLE_ID>/<label>.
-        # Diablo III's regions share add-ons (the Brazilian release's PKGs carry US content ids):
-        # its own title first, then the known releases, then any other folder there.
         title = game_profiles.title_id(game)
-        diablo3 = game_profiles.is_diablo3(game)
         # Also where the launcher installs add-on PKGs (Games/PS4/addcont in the home folder; on
         # Windows older launchers resolved it against their own folder, GitHub #13): add-ons
         # installed there were checked in the launcher but never reached the game.
@@ -373,13 +278,8 @@ def main():
             if root.is_dir() and root.resolve() not in [r.resolve() for r in addcont_roots]:
                 addcont_roots.append(root)
         titles = [title] if title else []
-        if diablo3:
-            titles += [t for t in game_profiles.DIABLO3_TITLES if t != title]
-            for root in addcont_roots:
-                titles += sorted(p.name for p in root.iterdir() if p.is_dir() and p.name not in titles)
         # Every such folder counts (the runtime lists the labels of all of them, os.pathsep between
-        # folders): a player's add-ons can sit under different title IDs, e.g. the Necromancer of
-        # another region beside the Celebration pack of the game's own (GitHub #21).
+        # folders): a player's add-ons can sit under different title IDs (GitHub #21).
         if 'SANCTUARY_ADDCONT_DIR' not in env:
             found = []
             for addcont_root in addcont_roots:
@@ -388,32 +288,22 @@ def main():
                     if addcont.is_dir() and addcont.resolve() not in [f.resolve() for f in found]:
                         found.append(addcont)
                         print(f'Add-ons: {addcont}', flush=True)
-                if not diablo3 and found:
+                if found:
                     break
             if found:
-                env['SANCTUARY_ADDCONT_DIR'] = os.pathsep.join(str(f) for f in (found if diablo3 else found[:1]))
-        # Some dumps keep the add-ons inside the game folder instead: use it when no addcont/
-        # folder was found.
-        if diablo3 and 'SANCTUARY_ADDCONT_DIR' not in env and game_profiles.inline_addons(base_game):
-            env['SANCTUARY_ADDCONT_DIR'] = str(base_game)
-            print(f'Add-ons: {base_game}', flush=True)
+                env['SANCTUARY_ADDCONT_DIR'] = os.pathsep.join(str(f) for f in found[:1])
 
         from patches import game_profile_for, patch_requirements, patch_status, selected_patches
         profile = game_profile_for(game)
         engine_fps, frame_rates = 60, False
-        if diablo3:
-            d3_language(env, layers if mod_view is None else [game])
-            d3_trophies(env, out)
         # The window shows the game's icon (BMP: the format SDL loads without extra libraries); on
         # Linux the launcher's own icon (the AppImage ships the one chosen when it was built) and
         # an application id the desktop entry matches, so the shell shows the same icon.
         icon_file = game / 'sce_sys' / 'icon0.png'
         if not WINDOWS:
-            # Games with their own profile (Diablo III...) keep their icon0.png and an app id of
-            # their own; the launcher icon belongs to the port's original game.
-            own = diablo3
-            env.setdefault('SDL_APP_ID', 'diablo3' if own else 'dw8xl')
-            if not own and (PORT / 'launcher' / 'dw8xl.png').is_file():
+            # An application id the desktop entry matches; the launcher icon belongs to the port.
+            env.setdefault('SDL_APP_ID', 'dw8xl')
+            if (PORT / 'launcher' / 'dw8xl.png').is_file():
                 icon_file = PORT / 'launcher' / 'dw8xl.png'
         try:
             from PIL import Image
@@ -423,8 +313,8 @@ def main():
         except (ImportError, OSError):
             pass
         # FSR 3 (experimental, dw8xl.ini upscaler=fsr3) runs at the render size as temporal
-        # anti-aliasing: Diablo III's post passes have fixed sizes, so no reduced-size preset.
-        # Linear image readbacks fix its corrupted textures.
+        # anti-aliasing, not as a reduced-size preset. Linear image readbacks fix its corrupted
+        # textures.
         env.setdefault('SANCTUARY_UPSCALE_PRESET', '0')
         env.setdefault('SANCTUARY_READBACK_LINEAR', '1')
         patch_xml = profile[1] if profile else None
@@ -452,41 +342,13 @@ def main():
                     dw8_wide = size[0]
                 else:
                     names = [n for n in names if not n.startswith(graphics_options.RESOLUTION_PREFIX)]
-            # Diablo III: the frame rate (Graphics > Frame rate) is the game's own frame limiter.
-            names = [n for n in names if not n.startswith(graphics_options.LIMITER_PREFIX)]
-            limiter = graphics_options.limiter_patch(
-                graphics_options.frame_rate(graphics_options.read_ini(env['SANCTUARY_CONFIG']))) if diablo3 else None
-            if limiter:
-                names.append(limiter)
-            # Graphics > Dynamic resolution off: the game's own fixed 100% scene scale.
-            fixed_scale = diablo3 and 'SANCTUARY_DYNRES' not in env and \
-                graphics_options.read_ini(env['SANCTUARY_CONFIG']).get('dynamic_resolution') == '0'
-            names = [n for n in names if n != graphics_options.FIXED_SCALE_PATCH]
-            if fixed_scale:
-                names.append(graphics_options.FIXED_SCALE_PATCH)
-            # Graphics > Game MSAA: the scene's sample count, also from dw8xl.ini alone.
-            names = [n for n in names if not n.startswith(graphics_options.MSAA_PREFIX)]
-            ini = graphics_options.read_ini(env['SANCTUARY_CONFIG']) if diablo3 else {}
-            msaa = graphics_options.msaa(ini) if diablo3 else ''
-            if graphics_options.msaa_patch(msaa):
-                names.append(graphics_options.msaa_patch(msaa))
-            # Diablo III: Graphics > Effects (PC render targets, local co-op full effects, PC camera zoom).
-            names = graphics_options.render_target_names(
-                names, ini, graphics['render_resolution'], env.get('SANCTUARY_NEO') == '1')
-            names = graphics_options.coop_effects_names(names, ini)
-            names = graphics_options.pc_camera_zoom_names(names, ini)
             # DW8XL: dw8xl.ini camera_distance (launcher Display page) pulls the battle camera back.
             names = graphics_options.camera_distance_names(
                 names, graphics_options.read_ini(env['SANCTUARY_CONFIG']) if dw8 else {})
             available = patches.available_patches(patch_xml, profile[2])
             frame_rates = any(n.startswith(graphics_options.FPS_PREFIX) for n in available)
-            # Diablo III's 200 FPS: the game's second limiter, which follows the limiter chosen above.
-            names = graphics_options.foreground_cap_names(names)
-            # Diablo III: text at render heights it has no fonts for (#77 below 1080 lines, #75 above).
-            if diablo3:
-                names = graphics_options.text_size_names(names, graphics['render_resolution'])
-            # A frame rate or render size given freely in dw8xl.ini (frame_rate=144,
-            # render_resolution=1700x956) is the parameterised patch with values from its formula.
+            # A render size given freely in dw8xl.ini (render_resolution=1700x956) is the
+            # parameterised patch with values from its formula.
             presets = patches.preset_choices(patch_xml, profile[2])
             names = graphics_options.restrict_to_available(
                 names, available | graphics_options.free_value_names(names, presets))
@@ -497,8 +359,8 @@ def main():
                 env['SANCTUARY_EXTRA_RESOLUTIONS'] = ';'.join(extra_resolutions + [resolution])
             env['SANCTUARY_PATCHES'] = ';'.join(names)
             env['SANCTUARY_PATCHES_ONLY'] = '1'
-        # The choices that are one parameterised patch (Diablo III's resolution, frame limiter, reflection
-        # size) go to patches.py as that patch plus its values; SANCTUARY_PATCHES keeps the choices' names.
+        # The choices that are one parameterised patch (the render size, the camera distance) go to
+        # patches.py as that patch plus its values; SANCTUARY_PATCHES keeps the choices' names.
         patch_values, chosen_as = {}, {}
         run_names = env.get('SANCTUARY_PATCHES', '')
         if profile:
@@ -515,42 +377,11 @@ def main():
             # leaves the engine at 60 FPS, and the notes' memory and VBlank needs follow the same list.
             status = patch_status(out) or {}
             dmem, vblank = patch_requirements(patch_xml, status.get('applied', []), profile[2], patch_values)
-            # By the choices' names ("Frame Limiter - 120 FPS"), as before the values were parameters.
+            # By the choices' names ("Resolution Patch - 1440p"), as before the values were parameters.
             applied = [chosen_as.get(n, n) for n in status.get('applied', [])]
             if dw8_wide and graphics_options.RESOLUTION_PATCH in status.get('applied', []):
                 env.setdefault('SANCTUARY_WIDE_VIEWPORT', f'1920:{dw8_wide}')
             engine_fps = graphics_options.applied_engine_fps(applied)
-            # Graphics > V-Sync (dw8xl.ini vertical_sync): the profile keeps it off otherwise.
-            if diablo3 and 'SANCTUARY_VSYNC' not in caller_env:
-                vsync = graphics_options.read_ini(env['SANCTUARY_CONFIG']).get('vertical_sync') == '1'
-                env['SANCTUARY_VSYNC'] = '1' if vsync else '0'
-            # Graphics > Dynamic resolution off: the scene stays at 100%. An eboot.bin the fixed-scale
-            # patch was not found in gets the slowed GPU clock instead (guest_clock_scale.h), derived
-            # so that "Apply and restart" decides again.
-            if fixed_scale:
-                reason = graphics_options.fixed_scale_fallback(status)
-                if reason:
-                    env['SANCTUARY_DYNRES'] = 'fixed'
-                    derived.append('SANCTUARY_DYNRES')
-                    print(f'Dynamic resolution: the fixed-scale patch was left out ({reason}); '
-                          'the GPU clock is slowed instead', flush=True)
-                print('Dynamic resolution: off (the scene stays at 100%)', flush=True)
-            for key, value in (graphics_options.limiter_environment(applied) if diablo3 else {}).items():
-                if key not in env:
-                    env[key] = value
-                    derived.append(key)
-            if diablo3:
-                rate = graphics_options.frame_rate_label(applied)
-                env['SANCTUARY_FRAME_RATE'] = rate + '  ·  Launcher > Graphics'
-                derived.append('SANCTUARY_FRAME_RATE')
-                print(f'Frame rate: {rate}', flush=True)
-            for key, value in graphics_options.msaa_environment(msaa).items():
-                if key not in env:
-                    env[key] = value
-                    derived.append(key)
-            if msaa:
-                count = next((n.split(' - ')[1] for n in applied if n.startswith(graphics_options.MSAA_PREFIX)), '2x')
-                print(f'Game MSAA: {count}, samples averaged', flush=True)
             for key, value in (('SANCTUARY_DMEM_MB', dmem), ('SANCTUARY_VBLANK_HZ', vblank)):
                 if value and key not in env:
                     env[key] = str(value)
@@ -568,10 +399,6 @@ def main():
         print(f'Engine frame rate: {engine_fps} FPS'
               + ('' if engine_fps > 60 or graphics['engine_fps'] == '60' or not frame_rates else
                  ' (the frame rate patch was not found in this eboot.bin)'), flush=True)
-        glyph_style = d3_glyph_atlas(env, probe, layers if mod_view is None else [game], out)
-        if glyph_style:  # the in-game menu names the buttons the same way
-            env['SANCTUARY_GLYPHS'] = glyph_style
-            derived.append('SANCTUARY_GLYPHS')
         env['SANCTUARY_DERIVED'] = ','.join(derived)
         # The guest memory pool is committed in full at start: a resolution patch above 1080p
         # can need more than 16 GB of RAM, and the game then closes when the page file cannot grow.
@@ -591,18 +418,6 @@ def main():
                 print(f'Saves backed up to {made}', flush=True)
         except OSError as error:
             print(f'Save backup failed, starting anyway: {error}', flush=True)
-        # Launcher › Game › Saves: unlock every cosmetic and transmog appearance
-        # (scripts/cosmetics.py) in the account saves, after the backup above; saves without
-        # anything new are left untouched.
-        # "Unlock cosmetics of other platform editions" (unlock_other_platforms=1): the other
-        # console editions' cosmetics and transmog looks that the game data already holds.
-        for key, command in (('unlock_cosmetics', 'unlock'), ('unlock_other_platforms', 'unlock-other')):
-            if diablo3 and graphics_ini(env).get(key) in ('1', 'true'):
-                import cosmetics
-                try:
-                    cosmetics.main(['cosmetics.py', command, str(user_dir / 'savedata')])
-                except (OSError, ValueError, SystemExit) as error:
-                    print(f'Cosmetics: not unlocked ({error}), starting anyway', flush=True)
         this = ['--run'] if getattr(sys, 'frozen', False) else [str(Path(__file__).resolve())]
         # Windows: the probe starts the new launch and ends, so it waits for this process. Linux:
         # the probe replaces itself with the new launch while this process still waits for it.

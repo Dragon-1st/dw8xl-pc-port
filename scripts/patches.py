@@ -195,7 +195,7 @@ def encode(line):
 
 def with_base(meta, every):
     """meta with its Base's Lines and Targets in front: a patch that is a shared base plus a few
-    values (Diablo III's offline seasons: one season entry per number on top of one set of hooks).
+    values (one entry per number on top of one set of hooks).
     The base is the Metadata of that Name for the same build; its Lines come first, so a Line of the
     patch overwrites them and a Target's Line index counts from the base's first Line."""
     name=meta.get('Base')
@@ -364,8 +364,8 @@ def compile_patches(xml, names, app_version, segments, image=None, skipped=None,
     caves, when given, receives {cave name: image offset}.
     A patch whose sites are not all found (an Optional Line's may be missing: that Line is left out),
     or whose caves find no room, is left out whole, with the reason in skipped[name]. Writes that overlap (check_overlaps) raise ValueError.
-    A patch may have several Metadata of the same Name, one per build of the game (Diablo III
-    1.00 and 1.47): the first whose sites are all found is used. app_version None: any version.
+    A patch may have several Metadata of the same Name, one per build of the game (the base
+    release and an update): the first whose sites are all found is used. app_version None: any version.
     params: the values of parameterised patches (module docstring); a name may be a Preset's."""
     found={}
     every=[m for m in ET.parse(xml).getroot().iter('Metadata')
@@ -512,8 +512,8 @@ def line_chain(meta, every):
 
 def check_overlaps(writes, layout):
     """ValueError unless the writes [(offset, data, patch, layer)] keep apart: two writes may share
-    bytes only within one patch, a Line overwriting its Base's (another layer; Diablo III's season
-    entries write their number into the shared offline seasons cave), and a write that touches a cave
+    bytes only within one patch, a Line overwriting its Base's (another layer; a patch's entries write
+    their values into the cave its base declared), and a write that touches a cave
     must lie inside it."""
     spans=sorted((offset,offset+len(data),patch,layer,data) for offset,data,patch,layer in writes if data)
     for i,(start,end,patch,layer,data) in enumerate(spans):
@@ -535,8 +535,6 @@ PATCHES_DIR=Path(__file__).resolve().parent.parent/'patches'
 GAMES=[({'CUSA07671','CUSA05670'},PATCHES_DIR/'WipEout_Omega_Collection.xml','01.00',
         'WipEout Omega Collection'),
        ({'CUSA00068','CUSA00006','CUSA00004'},PATCHES_DIR/'Knack.xml','01.10','Knack'),
-       ({'CUSA00243','CUSA00242','CUSA00434','CUSA00433'},PATCHES_DIR/'Diablo_III.xml','01.47',
-        'Diablo III'),
        ({'CUSA00159'},PATCHES_DIR/'DW8XL.xml','01.00','Dynasty Warriors 8: Xtreme Legends')]
 # The builds the built-in Address values and third-party patch files are written for (Knack 1.00,
 # Niko's shadPS4 resolution patches, #12, and 1.10; the first is the base port's).
@@ -571,13 +569,7 @@ def game_profile(title_id, title=None):
 def game_profile_for(game):
     """The profile of a game folder, by title ID or by the title in its param.sfo."""
     values=game_sfo(game) if game else {}
-    found=game_profile(values.get('TITLE_ID'),values.get('TITLE'))
-    if found is None and values:
-        # Diablo III under a title ID not listed and a title in another script: its content ID.
-        from game_profiles import is_diablo3_sfo
-        if is_diablo3_sfo(values):
-            found=next(g for g in GAMES if g[3]=='Diablo III')
-    return found
+    return game_profile(values.get('TITLE_ID'),values.get('TITLE'))
 _SHA_CACHE={}
 
 

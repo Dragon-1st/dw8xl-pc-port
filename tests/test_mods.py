@@ -333,9 +333,9 @@ class ModTests(unittest.TestCase):
         self.assertEqual((self.assets/'a.wad').read_bytes(), b'original')
 
 
-class DiabloLayout(unittest.TestCase):
-    """Diablo III keeps its data in CPKs and Data at the game root, with no dvdroot_ps4 folder
-    (#473, #574)."""
+class CpkDataLayout(unittest.TestCase):
+    """A game that keeps its data in CPKs and Data at the game root, with no dvdroot_ps4 folder
+    (#473, #574): mods may replace files in both folders."""
 
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()

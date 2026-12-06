@@ -28,7 +28,7 @@ def child(folder, name):
     return folder / name
 
 
-# Top-level folders a mod may shadow (casefolded). Diablo III keeps its data in CPKs (the packs,
+# Top-level folders a mod may shadow (casefolded). A game may keep its data in CPKs (the packs,
 # one set per language) and Data at the game root; dvdroot_ps4 is the shadPS4 layout some mods use.
 # data_roots also learns the other folders of the game at hand.
 GAME_ROOTS = frozenset({'dvdroot_ps4', 'cpks', 'data'})

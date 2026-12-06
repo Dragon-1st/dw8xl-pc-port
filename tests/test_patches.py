@@ -9,25 +9,25 @@ from patches import (compile_patches, external_patches, external_selection, comp
                      game_profile, selected_patches, patch_requirements, GAMES, merge_patch_files,
                      resolution_names, default_enabled)
 
-DIABLO = ROOT / 'patches/Diablo_III.xml'
+DW8XL = ROOT / 'patches/DW8XL.xml'
 WIPEOUT = ROOT / 'patches/WipEout_Omega_Collection.xml'
-DIABLO_IDS = {'CUSA00243', 'CUSA00242'}
+DW8XL_IDS = {'CUSA00159'}
 SEGMENTS = [(0, 0x6000000)]
 
 
 EXTERNAL = """<?xml version="1.0"?>
 <Patch>
-  <TitleID><ID>CUSA00243</ID></TitleID>
-  <Metadata Title="Diablo III" Name="On" Author="x" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+  <TitleID><ID>CUSA00159</ID></TitleID>
+  <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="On" Author="x" PatchVer="1.0" AppVer="01.00" AppElf="eboot.bin" isEnabled="true">
     <PatchList><Line Type="bytes" Address="0x00401000" Value="9090"/></PatchList>
   </Metadata>
-  <Metadata Title="Diablo III" Name="Off" Author="x" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin">
+  <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Off" Author="x" PatchVer="1.0" AppVer="01.00" AppElf="eboot.bin">
     <PatchList><Line Type="bytes32" Address="0x00402000" Value="0x12345678"/></PatchList>
   </Metadata>
-  <Metadata Title="Diablo III" Name="Mask" Author="x" PatchVer="1.0" AppVer="01.47" AppElf="eboot.bin" isEnabled="true">
+  <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Mask" Author="x" PatchVer="1.0" AppVer="01.00" AppElf="eboot.bin" isEnabled="true">
     <PatchList><Line Type="mask" Value="90 ?? 90" Offset="0"/></PatchList>
   </Metadata>
-  <Metadata Title="Diablo III" Name="Old" Author="x" PatchVer="1.0" AppVer="01.00" AppElf="eboot.bin" isEnabled="true">
+  <Metadata Title="Dynasty Warriors 8: Xtreme Legends" Name="Old" Author="x" PatchVer="1.0" AppVer="02.00" AppElf="eboot.bin" isEnabled="true">
     <PatchList><Line Type="bytes" Address="0x00403000" Value="90"/></PatchList>
   </Metadata>
 </Patch>"""
@@ -38,9 +38,9 @@ class ExternalPatchTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             folder = Path(directory)
             (folder / 'extra.xml').write_text(EXTERNAL)
-            (folder / 'other.xml').write_text(EXTERNAL.replace('CUSA00243', 'CUSA99999'))
+            (folder / 'other.xml').write_text(EXTERNAL.replace('CUSA00159', 'CUSA99999'))
             (folder / 'broken.xml').write_text('<Patch>')
-            found = external_patches(folder, '01.47', DIABLO, DIABLO_IDS)
+            found = external_patches(folder, '01.00', DW8XL, DW8XL_IDS)
             self.assertEqual([key for key, _, _ in found],
                              ['extra.xml/On', 'extra.xml/Off', 'extra.xml/Mask'])
             # The file's isEnabled; the mask patch is skipped as a whole.
@@ -52,7 +52,7 @@ class ExternalPatchTests(unittest.TestCase):
             self.assertEqual(writes, [(0x2000, (0x12345678).to_bytes(4, 'little'))])
 
     def test_built_in_file_is_not_external(self):
-        self.assertEqual(external_patches(DIABLO.parent, '01.47', DIABLO, DIABLO_IDS), [])
+        self.assertEqual(external_patches(DW8XL.parent, '01.00', DW8XL, DW8XL_IDS), [])
 
 
 class GameProfileTests(unittest.TestCase):

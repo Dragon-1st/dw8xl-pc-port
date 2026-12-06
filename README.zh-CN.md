@@ -132,6 +132,7 @@ python tools/make_release.py   # 发布包：dist/DW8XL
 
 本项目以 **GNU GPL v2** 发布（[LICENSE](LICENSE)），沿用 SanctuaryPort 的许可；shadPS4 部分为 GPL-2.0-or-later。
 第三方组件保留各自的许可（[THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)），相对上游的修改见 [NOTICE.md](NOTICE.md)。
+本许可只适用于本项目的代码，不授予对《真三国无双7 猛将传》或任何游戏的任何权利，游戏归其权利人所有。
 
 分发编译好的程序时，必须同时提供完整的对应源代码（GPL v2 第 3 节）以及 `Runtime/licenses/` 中的许可文本
 （`tools/make_release.py` 会自动复制），并且不得附带任何游戏文件。MSYS2 提供的 FFmpeg 声明为 GPL-3.0-or-later，

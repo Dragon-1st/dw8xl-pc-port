@@ -140,6 +140,8 @@ The launcher also runs from source: `python launcher/dw8xl_launcher.pyw`.
 Licensed under the **GNU General Public License v2** ([LICENSE](LICENSE)), as is SanctuaryPort;
 the shadPS4 code is GPL-2.0-or-later. Third-party components keep their own licenses
 ([THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)). Changes from upstream are listed in [NOTICE.md](NOTICE.md).
+The license covers this project's code only; it grants nothing over *Dynasty Warriors 8: Xtreme Legends* or any
+other game, which belong to their owners.
 
 When distributing binaries you must also provide the complete corresponding source code
 (GPL v2 section 3) and the license texts in `Runtime/licenses/` (copied by `tools/make_release.py`),

@@ -1,133 +1,17 @@
-"""Value parameters of the patch format (scripts/patches.py) and the Diablo III patches that use them.
+"""Value parameters of the patch format (scripts/patches.py): Params=, Presets and the values a
+caller (run.py) hands them, as patches/DW8XL.xml uses them.
 
-The equivalence tests compile every entry the parameterised patches replaced (tests/data/
-diablo3_families_before.xml, the former one-entry-per-value patches) beside the parameterised patch with
-the values run.py works out, and expect the same writes: at the reference build's addresses, and with
-the game's image when one is there (out/eboot.elf, or SANCTUARY_TEST_EBOOT_ELF).
+The syntax tests compile small inline patch files; the game's own entries are tested by
+tests/test_patches.py and tests/test_graphics_options.py.
 """
-import os
 import tempfile
 import unittest
-import xml.etree.ElementTree as ET
 from pathlib import Path
 
 import paths  # noqa: F401 (puts scripts/ on sys.path)
-import graphics_options as g
 import patches
 
-ROOT = paths.ROOT
-XML = ROOT / 'patches' / 'Diablo_III.xml'
-BEFORE = ROOT / 'tests' / 'data' / 'diablo3_families_before.xml'
 SEGMENTS = [(0, 0x2000000)]
-# The parameterised patch each former family became.
-FAMILIES = (('Resolution Patch - ', g.RESOLUTION_PATCH), ('Frame Limiter - ', g.LIMITER_PATCH),
-            ('PC Render Targets - Reflection ', g.REFLECTION_PATCH),
-            ('Offline Seasons - Season ', 'Offline Seasons - Season'))
-
-
-def reference_elf():
-    for candidate in (os.environ.get('SANCTUARY_TEST_EBOOT_ELF'), ROOT / 'out' / 'eboot.elf'):
-        if candidate and Path(candidate).is_file():
-            return Path(candidate)
-    return None
-
-
-def before_names():
-    names = []
-    for meta in ET.parse(BEFORE).getroot().iter('Metadata'):
-        if meta.get('Name') not in names:
-            names.append(meta.get('Name'))
-    return names
-
-
-class EquivalenceTests(unittest.TestCase):
-    @classmethod
-    def setUpClass(cls):
-        # The current file with the former entries added back (their names are Presets now, and a plain
-        # Metadata of a name wins over a Preset): a season entry then sits on the current base.
-        cls.dir = tempfile.TemporaryDirectory()
-        tree = ET.parse(XML)
-        for meta in ET.parse(BEFORE).getroot().iter('Metadata'):
-            tree.getroot().append(meta)
-        cls.old_xml = Path(cls.dir.name) / 'old.xml'
-        tree.write(cls.old_xml, encoding='utf-8', xml_declaration=True)
-        cls.presets = patches.preset_choices(XML, '01.47')
-
-    @classmethod
-    def tearDownClass(cls):
-        cls.dir.cleanup()
-
-    def values_for(self, name):
-        """The patch and values run.py hands patches.py for a former name (a season: its Preset's)."""
-        names, values, chosen_as = g.with_values([name], self.presets)
-        if names == [name]:
-            return self.presets[name]
-        self.assertEqual(chosen_as, {names[0]: name})
-        return names[0], values
-
-    def test_every_former_entry_is_a_preset_of_its_family(self):
-        names = before_names()
-        self.assertEqual(len(names), 13 + 4 + 10 + 27)
-        for name in names:
-            patch = next(p for prefix, p in FAMILIES if name.startswith(prefix))
-            self.assertEqual(self.presets[name][0], patch, name)
-        self.assertEqual(sorted(n for n in self.presets), sorted(names))
-
-    def test_the_worked_out_values_are_the_presets(self):
-        for name in before_names():
-            patch, values = self.values_for(name)
-            self.assertEqual(self.presets[name], (patch, values), name)
-
-    def check_writes(self, segments, image):
-        for name in before_names():
-            old = patches.compile_patches(self.old_xml, [name], '01.47', segments, image)
-            patch, values = self.values_for(name)
-            new = patches.compile_patches(XML, [patch], '01.47', segments, image, params=values)
-            by_name = patches.compile_patches(XML, [name], '01.47', segments, image)
-            self.assertTrue(old, name)
-            self.assertEqual(new, old, name)
-            self.assertEqual(by_name, old, name)
-
-    def test_same_writes_at_the_reference_addresses(self):
-        self.check_writes(SEGMENTS, None)
-
-    @unittest.skipUnless(reference_elf(), 'needs the decrypted eboot.elf (out/ or SANCTUARY_TEST_EBOOT_ELF)')
-    def test_same_writes_found_by_signature_in_the_game(self):
-        elf = reference_elf().read_bytes()
-        self.check_writes(patches.eboot_segments(elf), patches.eboot_image(elf))
-
-    def test_each_build_entry_writes_the_same_lines(self):
-        # The 1.00 entries too (no 1.00 image here): the written Lines, Value bytes included.
-        def lines(meta):
-            return [(l.get('Type'), l.get('Address'), l.get('Pattern'), l.get('At'), l.get('Target'),
-                     patches.encode(l) if '{' not in l.get('Value') else l.get('Value')) for l in meta.iter('Line')]
-        expanded = patches.preset_patches(XML, '01.47')
-        before = {}
-        for meta in ET.parse(BEFORE).getroot().iter('Metadata'):
-            before.setdefault(meta.get('Name'), []).append(meta)
-        for name, olds in before.items():
-            self.assertEqual([lines(m) for m in expanded[name]], [lines(m) for m in olds], name)
-            self.assertEqual([m.get('Base') for m in expanded[name]], [m.get('Base') for m in olds], name)
-
-    def test_memory_needs_follow_the_values(self):
-        # The 1.00 entries above 900p asked for 256 MB more direct memory; they still do, and only they.
-        for name in before_names():
-            if not name.startswith('Resolution Patch - '):
-                continue
-            old = patches.patch_requirements(self.old_xml, [name], '01.47')
-            patch, values = self.values_for(name)
-            self.assertEqual(patches.patch_requirements(XML, [patch], '01.47', values), old, name)
-            self.assertEqual(patches.patch_requirements(XML, [name], '01.47'), old, name)
-
-
-class FrameWaitTests(unittest.TestCase):
-    def test_the_game_rounding(self):
-        self.assertEqual(g.frame_wait(60), 16683)
-        self.assertEqual(g.frame_wait(90), 11122)
-        self.assertEqual(g.frame_wait(120), 8341)
-        self.assertEqual(g.frame_wait(30), 33367)
-        self.assertEqual(g.frame_wait(0), 0)
-        self.assertEqual(g.frame_wait(144), 6951)  # not offered: possible once the launcher has it
 
 
 class SyntaxTests(unittest.TestCase):
