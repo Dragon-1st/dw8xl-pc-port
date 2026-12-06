@@ -1567,6 +1567,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     stream_out_discard = false;
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
+    if (auto* profiler = GpuProfiler::Get()) {
+        profiler->CountDraw();
+    }
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
@@ -1863,6 +1866,9 @@ void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_in
     UpdateDynamicState(pipeline, is_indexed);
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
+    if (auto* profiler = GpuProfiler::Get()) {
+        profiler->CountDraw();
+    }
 
     ASSERT(stride == (is_indexed ? sizeof(VkDrawIndexedIndirectCommand)
                                  : sizeof(VkDrawIndirectCommand)));
@@ -3209,9 +3215,27 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
 
             // sanctuary: a proxied scene image sampled with normalized coordinates reads the proxy:
             // no resample to the native size (the native image is not touched).
+            const auto redirected = [&] {
+                return upscaler->Enabled() && upscaler->RedirectsSampled(image_id);
+            };
+            // SceneFeedbackProxy: a color target this draw also samples (DW8XL's distortion
+            // effects) reads its proxy in the feedback layout, and BeginRenderingFull draws into
+            // that proxy. Natively, each such draw cost a full-screen resolve of the proxy and,
+            // for the next reduced draw, a full-screen refill.
+            if (binding_proxy_ok[binding_index] && binding.is_target && image.scene_proxy &&
+                !is_storage && !binding.force_general && !image.info.props.is_depth &&
+                !SanctuaryToggle::Disabled(SanctuaryToggle::SceneFeedbackProxy) && !redirected()) {
+                if (const auto proxy = scene_targets->FeedbackProxy(image, desc.view_info)) {
+                    image.usage.texture = 1u;
+                    image.binding.proxy_feedback = 1u;
+                    image_infos.emplace_back(VK_NULL_HANDLE, proxy->view, proxy->layout);
+                    set_ok = false;
+                    ++proxy_samples;
+                    continue;
+                }
+            }
             if (binding_proxy_ok[binding_index] && !is_storage && !binding.force_general &&
-                !binding.is_target &&
-                !(upscaler->Enabled() && upscaler->RedirectsSampled(image_id))) {
+                !binding.is_target && !redirected()) {
                 if (const auto proxy = scene_targets->SampleProxy(image, desc.view_info)) {
                     image.usage.texture = 1u;
                     image_infos.emplace_back(VK_NULL_HANDLE, proxy->view, proxy->layout);
@@ -3221,6 +3245,28 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
                     }
                     ++proxy_samples;
                     continue;
+                }
+            }
+            image.binding.native_sampled = 1u;
+            // SANCTUARY_SCENE_DEBUG / first occurrences: why a scene target this draw renders to
+            // is read natively (it keeps the draw native: a resolve and a refill of its proxy).
+            if (binding.is_target && image.scene_proxy && !on_helper && scene_targets->Reduced() &&
+                !image.info.props.is_depth) {
+                static u32 reported = 0;
+                if (scene_debug_frame || reported < 16) {
+                    ++reported;
+                    std::printf("Scene feedback native: %s %016llx %s %ux%u proxy_ok %d "
+                                "storage %d general %d levels %u proxy_current %d "
+                                "redirected %d\n",
+                                stage.sw_stage == Shader::SwStage::Compute ? "cs" : "gfx",
+                                (unsigned long long)stage.pgm_hash,
+                                vk::to_string(image.info.pixel_format).c_str(),
+                                image.info.size.width, image.info.size.height,
+                                int(binding_proxy_ok[binding_index]),
+                                int(is_storage), int(binding.force_general),
+                                desc.view_info.range.extent.levels,
+                                int(scene_targets->ProxyCurrent(image, desc.view_info.range.base.level)),
+                                int(redirected()));
                 }
             }
             // sanctuary: AmdGpu::MsaaResolve (sanctuary_msaa.h): a sampled multisampled color image
@@ -3609,19 +3655,28 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         if (!pass_size) pass_size = proxy;
         return *pass_size == proxy;
     };
+    // SceneFeedbackProxy: bound only through its proxy (BindTextures), the target stays reduced.
+    const auto proxy_feedback_only = [](const VideoCore::Image& image) {
+        return image.binding.proxy_feedback && !image.binding.native_sampled &&
+               !image.binding.force_general;
+    };
+    bool feedback_target = false;
     for (u32 cb = 0; cb < num_attachments; ++cb) {
         const auto& [id, desc] = cb_descs[cb];
         if (id) {
             const auto& image = texture_cache.GetImage(id);
+            feedback_target |= image.binding.is_bound != 0;
             // Mip levels of eligible chains have their own proxies (SceneTargets::Get).
-            if (!scene_targets->Eligible(image) || image.binding.is_bound ||
+            if (!scene_targets->Eligible(image) ||
+                (image.binding.is_bound && !proxy_feedback_only(image)) ||
                 image.binding.needs_rebind || desc.view_info.range.base.layer ||
                 !same_size(image, desc.view_info.range.base.level)) reduced = false;
             if (debug_pass) {
-                why += fmt::format(" [{} {}x{} eligible {} bound {} rebind {} level {} layer {}]",
+                why += fmt::format(" [{} {}x{} eligible {} bound {} proxy-only {} rebind {} level {} layer {}]",
                                    vk::to_string(image.info.pixel_format), image.info.size.width,
                                    image.info.size.height, scene_targets->Eligible(image),
-                                   u32(image.binding.is_bound), u32(image.binding.needs_rebind),
+                                   u32(image.binding.is_bound), u32(proxy_feedback_only(image)),
+                                   u32(image.binding.needs_rebind),
                                    desc.view_info.range.base.level,
                                    desc.view_info.range.base.layer);
             }
@@ -3644,6 +3699,10 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
     if (SanctuaryStats::enabled) {
         SanctuaryStats::reduced_draws.fetch_add(reduced, std::memory_order_relaxed);
         SanctuaryStats::scene_draws.fetch_add(scene_started, std::memory_order_relaxed);
+        if (feedback_target && scene_started) {
+            (reduced ? SanctuaryStats::feedback_proxy_draws : SanctuaryStats::feedback_native_draws)
+                .fetch_add(1, std::memory_order_relaxed);
+        }
     }
     RenderState state;
     state.width = instance.GetMaxFramebufferWidth();
@@ -3687,6 +3746,12 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
                                 vk::AccessFlagBits2::eColorAttachmentWrite |
                                     vk::AccessFlagBits2::eColorAttachmentRead);
             attachment_feedback_loop = true;
+            if (image->binding.proxy_feedback) {
+                // Bound through its proxy, drawn natively after all (another attachment or the
+                // depth kept the pass native): the proxy holds the content before this draw, in
+                // the layout of its descriptor again (the resolve above transitioned it).
+                scene_targets->KeepFeedback(*image, mip);
+            }
         } else {
             needs_barrier |= runtime.Transit(image, vk::ImageLayout::eColorAttachmentOptimal,
                                              vk::PipelineStageFlagBits2::eColorAttachmentOutput,
@@ -3708,9 +3773,11 @@ RenderState Rasterizer::BeginRenderingFull(const GraphicsPipeline* pipeline) {
         attachment.is_clear = is_clear;
 
         if (reduced) {
-            const auto target = scene_targets->Attachment(image_id, desc.view_info);
+            const bool feedback = image->binding.proxy_feedback != 0;
+            const auto target = scene_targets->Attachment(image_id, desc.view_info, true, feedback);
             attachment.image_view = target.view;
             attachment.image_layout = target.layout;
+            attachment_feedback_loop |= feedback;
         }
         image->usage.render_target = 1u;
         if (cb == 0 && upscaler->Enabled()) {

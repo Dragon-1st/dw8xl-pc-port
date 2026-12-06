@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 
 extern std::unique_ptr<Vulkan::Presenter> presenter;
@@ -541,8 +542,17 @@ void VideoOutDriver::Flip(const Request& req) {
                         SanctuaryStats::tick_wait_ns.exchange(0) / (window * 1e7),
                         frames ? double(SanctuaryStats::reduced_draws.exchange(0)) / frames : 0.0,
                         frames ? double(SanctuaryStats::scene_draws.exchange(0)) / frames : 0.0);
+            {
+                const double proxy = double(SanctuaryStats::feedback_proxy_draws.exchange(0));
+                const double native = double(SanctuaryStats::feedback_native_draws.exchange(0));
+                if (frames && (proxy || native)) {
+                    std::printf("Scene feedback draws/frame: %.1f on the proxy, %.1f native\n",
+                                proxy / frames, native / frames);
+                }
+            }
             presenter->GetRasterizer().GetPipelineCache().ReportCompilerStats();
             Vulkan::WaitDiagnostics::Report();
+            Vulkan::PassStats::Report(frames);
             // Frame pacing: spread of the guest flip intervals (judder that the mean hides).
             if (intervals.size() > 2) {
                 std::vector<double> sorted = intervals;

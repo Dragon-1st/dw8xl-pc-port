@@ -10,6 +10,7 @@
 #include "sanctuary_toggles.h"
 #include "shader_recompiler/runtime_info.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 
 namespace Vulkan {
@@ -124,6 +125,7 @@ void ObjectMotion::OnFrameStart() {
     params_used = 0;
     written = false;
     scheduler.EndRendering();
+    PassStats::Barrier(std::source_location::current(), 0, 0, 1);
     // Last frame's stores must be visible to this frame's loads. Also finish old reads
     // before the ping-pong half they reference is reused for writes.
     scheduler.Record([](vk::CommandBuffer cmd) {
@@ -259,6 +261,7 @@ void ObjectMotion::Attach(RenderState& state, u32 width, u32 height, u32 samples
                 .image = vk::Image(scratch.image),
                 .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
             };
+            PassStats::Barrier(std::source_location::current(), 1, 0, 0);
             scheduler.Record([barrier](vk::CommandBuffer cmd) {
                 cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
             });
@@ -284,6 +287,7 @@ void ObjectMotion::Attach(RenderState& state, u32 width, u32 height, u32 samples
         };
         // Recorded in order on the recording thread: CommandBuffer() here switched the rest of
         // the submission (most of the G-buffer) to direct recording on the GPU thread.
+        PassStats::Barrier(std::source_location::current(), 1, 0, 0);
         scheduler.Record([barrier](vk::CommandBuffer cmd) {
             cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
         });
@@ -309,6 +313,7 @@ vk::ImageView ObjectMotion::PrepareRead(vk::CommandBuffer cmdbuf, u32 width, u32
             .image = target,
             .subresourceRange = {vk::ImageAspectFlagBits::eColor, 0, 1, 0, 1},
         };
+        PassStats::Barrier(std::source_location::current(), 1, 0, 0);
         cmdbuf.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &b});
         layout = new_layout;
     };

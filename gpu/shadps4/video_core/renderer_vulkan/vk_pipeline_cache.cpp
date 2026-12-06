@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <algorithm>
 #include <atomic>
 #include <chrono>
 #include <cstdlib>
@@ -151,6 +152,23 @@ static u32 MapOutputs(std::span<Shader::OutputMap, 3> outputs, const AmdGpu::VsO
     return num_outputs;
 }
 
+// sanctuary: DW8XL depth of field. This pixel shader (the post chain's generic full-screen vertex
+// shader 64d0a80d25ddb7f7) turns the scene depth into the circle of confusion through a 512x1
+// curve and writes it to the HDR scene's alpha only; the half-size blur (973e17d4605ec771) and the
+// final composite (479d972ec0dcacc6) read it. 0: as the game; else the strength in percent + 1.
+static u8 Dw8DofCocScale(u64 pgm_hash) {
+    constexpr u64 Dw8DofCocPs = 0x985da567bf9c1768ULL;
+    if (pgm_hash != Dw8DofCocPs) {
+        return 0;
+    }
+    const auto& settings = SanctuarySettings::Get();
+    const int strength =
+        settings.depth_of_field.load(std::memory_order_relaxed)
+            ? std::clamp(settings.dof_strength.load(std::memory_order_relaxed), 0, 100)
+            : 0;
+    return strength == 100 ? 0 : u8(strength + 1);
+}
+
 const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& sel, HwStage stage,
                                                              SwStage l_stage) {
     auto& info = sel.runtime_infos[u32(l_stage)];
@@ -163,6 +181,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
         info.props.fp_denorm_mode16_64 = program.settings.fp_denorm_mode64;
         info.props.fp_round_mode32 = program.settings.fp_round_mode32;
         info.props.fp_round_mode16_64 = program.settings.fp_round_mode64;
+        info.props.dx10_clamp = program.settings.dx10_clamp;
     };
     info.Initialize(stage, l_stage);
     switch (stage) {
@@ -296,6 +315,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
         info.props.fp_denorm_mode16_64 = cs_pgm.settings.fp_denorm_mode64;
         info.props.fp_round_mode32 = cs_pgm.settings.fp_round_mode32;
         info.props.fp_round_mode16_64 = cs_pgm.settings.fp_round_mode64;
+        info.props.dx10_clamp = cs_pgm.settings.dx10_clamp;
         info.hw.cs.workgroup_size = {cs_pgm.num_thread_x.full, cs_pgm.num_thread_y.full,
                                      cs_pgm.num_thread_z.full};
         info.hw.cs.tgid_enable = {cs_pgm.IsTgidEnabled(0), cs_pgm.IsTgidEnabled(1),
@@ -1348,7 +1368,15 @@ PipelineCache::Result PipelineCache::GetProgram(PipelineSelection& sel, HwStage 
                                                 SwStage sw_stage,
                                                 const Shader::ShaderParams& params,
                                                 Shader::Backend::Bindings& binding) {
-    auto runtime_info = BuildRuntimeInfo(sel, hw_stage, sw_stage);
+    BuildRuntimeInfo(sel, hw_stage, sw_stage);
+    if (hw_stage == HwStage::Fragment) {
+        // Kept in the selection too: the pipeline's serialized runtime infos must match the module.
+        const u8 coc_scale = Dw8DofCocScale(params.hash);
+        sel.runtime_infos[u32(sw_stage)].hw.fs.coc_scale = coc_scale;
+        // In the pipeline key as well, so a cached pipeline never pairs with another strength.
+        sel.graphics_key.coc_scale = coc_scale;
+    }
+    auto runtime_info = sel.runtime_infos[u32(sw_stage)];
     if (sel.worker) {
         // sanctuary: draw-preparation worker: look up only, with the worker's own Info copy.
         auto& worker = *sel.worker;

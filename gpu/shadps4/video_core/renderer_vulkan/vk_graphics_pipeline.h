@@ -49,6 +49,8 @@ struct GraphicsPipelineKey {
     /// knack_pc: MRT0 blends with its alpha as the second source (see AlphaToSrc1 in
     /// vk_pipeline_cache.cpp). Decided before the fragment shader is compiled, from registers.
     u32 alpha_to_src1 = 0;
+    /// sanctuary: DW8XL depth of field strength baked into the fragment shader (coc_scale).
+    u32 coc_scale = 0;
     struct {
         AmdGpu::DepthBuffer::ZFormat z_format : 2;
         AmdGpu::DepthBuffer::StencilFormat stencil_format : 1;

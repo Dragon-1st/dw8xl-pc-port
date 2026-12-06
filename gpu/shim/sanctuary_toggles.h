@@ -72,6 +72,9 @@ enum : std::uint64_t {
     /// A texture/storage request for the top rows of a cached image (same address and layout)
     /// uses that image, instead of creating and uploading a new one (texture_cache.cpp).
     PartialHeightViews = 1ull << 58,
+    /// A reduced draw that samples its own scene color target (feedback loop) uses the proxy as
+    /// both attachment and texture, instead of a resolve and a refill of the proxy per draw.
+    SceneFeedbackProxy = 1ull << 59,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {
@@ -119,6 +122,8 @@ struct Timer {
 inline std::atomic<std::uint64_t> gpu_idle_ns{0};
 /// Draws recorded into the reduced scene targets, and draws after the scene started.
 inline std::atomic<std::uint64_t> reduced_draws{0}, scene_draws{0};
+/// Scene draws sampling their own color target: on the proxy (SceneFeedbackProxy), or native.
+inline std::atomic<std::uint64_t> feedback_proxy_draws{0}, feedback_native_draws{0};
 /// Wall time spent blocked in the scheduler (ns): waiting for the recording thread to drain,
 /// for host copies before a submission or fence, and for GPU ticks.
 inline std::atomic<std::uint64_t> sync_recording_ns{0}, host_copies_wait_ns{0}, tick_wait_ns{0},

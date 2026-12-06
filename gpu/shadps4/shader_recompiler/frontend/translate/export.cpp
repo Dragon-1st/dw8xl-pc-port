@@ -114,6 +114,15 @@ void Translator::ExportRenderTarget(const GcnInst& inst) {
             // FIXME: Fix-up for GPUs where float-to-unorm rounding is off from expected.
             converted = ir.FPSub(converted, ir.Imm32(1.f / 127500.f));
         }
+        // sanctuary: DW8XL depth of field. The game's pass writes a signed circle of confusion
+        // to the scene's alpha (a 512x1 curve by depth: 127/255 in focus, lower blurs the near
+        // field, higher the far one); the blur and the final composite read it. Scaling it
+        // towards 127/255 weakens the blur everywhere; 0% leaves the whole picture in focus.
+        if (runtime_info.hw.fs.coc_scale && mrt == IR::Attribute::RenderTarget0 && i == 3) {
+            const float scale = float(runtime_info.hw.fs.coc_scale - 1) / 100.0f;
+            const IR::F32 focus = ir.Imm32(127.0f / 255.0f);
+            converted = IR::F32{ir.FPFma(ir.FPSub(converted, focus), ir.Imm32(scale), focus)};
+        }
         ir.SetAttribute(mrt, converted, i);
     }
     // knack_pc: the unswapped alpha as the second blend source (AlphaToSrc1 in

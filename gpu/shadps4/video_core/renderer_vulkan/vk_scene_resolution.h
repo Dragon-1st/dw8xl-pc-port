@@ -39,7 +39,18 @@ public:
         vk::ImageLayout layout;
         vk::ImageUsageFlags usage;
     };
-    Target Attachment(VideoCore::ImageId, const VideoCore::ImageViewInfo&, bool contents_may_change = true);
+    /// `feedback`: the draw also samples this proxy (FeedbackProxy): keep the feedback layout.
+    Target Attachment(VideoCore::ImageId, const VideoCore::ImageViewInfo&,
+                      bool contents_may_change = true, bool feedback = false);
+    /// The proxy of a color target the draw also samples (a feedback loop, e.g. distortion
+    /// effects), in the layout for both uses; nullopt when the native image is current.
+    /// Always records a barrier: earlier draws' writes become visible to this draw's reads.
+    std::optional<Target> FeedbackProxy(const VideoCore::Image& image,
+                                        const VideoCore::ImageViewInfo& info);
+    /// After FeedbackProxy, when the draw went native after all: the proxy (still holding the
+    /// content before the draw) is put back in the layout its descriptor was written with.
+    void KeepFeedback(const VideoCore::Image& image, u32 level);
+    vk::ImageLayout FeedbackLayout() const;
     Target Read(VideoCore::ImageId, const VideoCore::ImageViewInfo&,
                 vk::PipelineStageFlags2 = vk::PipelineStageFlagBits2::eComputeShader,
                 vk::AccessFlags2 = vk::AccessFlagBits2::eShaderRead);

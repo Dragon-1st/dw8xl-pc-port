@@ -117,6 +117,10 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         } else {
             v.gtao = GtaoOff;
         }
+    } else if (key == "depth_of_field") {
+        v.depth_of_field = value.empty() || i != 0;
+    } else if (key == "dof_strength") {
+        v.dof_strength = value.empty() ? 100 : std::clamp(i, 0, 100);
     } else if (key == "rcas_strength") {
         v.rcas_strength = SanctuaryGraphics::ParseRcasStrength(value.empty() ? -1 : i);
     } else if (key == "frames_queued") {
@@ -201,6 +205,7 @@ void Load() {
         {"SANCTUARY_MOUSE_PROMPT_DISTANCE", "mouse_prompt_distance"}, {"SANCTUARY_MOUSE_LOCK", "mouse_lock"},
         {"SANCTUARY_MOUSE_AIM_STYLE", "mouse_aim_style"}, {"SANCTUARY_VSYNC", "vsync"}, {"SANCTUARY_MOUSE_AIM_SENSITIVITY", "mouse_aim_sensitivity"},
         {"SANCTUARY_GTAO", "gtao"},                        {"SANCTUARY_SPLIT_SUBMIT", "split_submit"},
+        {"SANCTUARY_DEPTH_OF_FIELD", "depth_of_field"},    {"SANCTUARY_DOF_STRENGTH", "dof_strength"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {

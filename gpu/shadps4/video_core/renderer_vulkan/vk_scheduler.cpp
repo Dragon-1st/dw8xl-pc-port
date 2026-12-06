@@ -17,6 +17,7 @@
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "sanctuary_toggles.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
+#include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "common/assert.h"
 #include "common/debug.h"
 #include "common/thread.h"
@@ -88,9 +89,14 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     if (is_rendering && render_state == new_state) {
         return;
     }
-    EndRendering();
+    // sanctuary: the guest changed render targets (PassStats).
+    if (is_rendering) {
+        PassStats::PassEnded("(new targets)", 0);
+    }
+    EndRenderingScope();
     is_rendering = true;
     render_state = new_state;
+    PassStats::passes_begun.fetch_add(1, std::memory_order_relaxed);
 
     std::array<vk::RenderingAttachmentInfo, 8> color_attachments;
     for (u32 i = 0; i < render_state.num_color_attachments; ++i) {
@@ -160,7 +166,15 @@ void Scheduler::BeginRendering(const RenderState& new_state) {
     });
 }
 
-void Scheduler::EndRendering() {
+void Scheduler::EndRendering(std::source_location caller) {
+    if (!is_rendering) {
+        return;
+    }
+    PassStats::PassEnded(caller);
+    EndRenderingScope();
+}
+
+void Scheduler::EndRenderingScope() {
     if (!is_rendering) {
         return;
     }

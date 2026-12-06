@@ -29,6 +29,9 @@ GpuProfiler::GpuProfiler(const Instance& instance, Scheduler& scheduler_)
     for (auto& k : keys) {
         k.reserve(SliceQueries);
     }
+    for (auto& d : draws) {
+        d.reserve(SliceQueries);
+    }
     std::printf("GPU profile: on (timestamp period %.2f ns)\n", period_ns);
 }
 
@@ -41,6 +44,7 @@ void GpuProfiler::WriteTimestamp(u64 key) {
     scheduler.EndRendering();
     const u32 query = slice * SliceQueries + used[slice]++;
     keys[slice].push_back(key);
+    draws[slice].push_back(0);
     current = key;
     scheduler.Record([pool = *pool, query](vk::CommandBuffer cmdbuf) {
         cmdbuf.writeTimestamp2(vk::PipelineStageFlagBits2::eAllCommands, pool, query);
@@ -76,6 +80,7 @@ void GpuProfiler::BeginFrame() {
     }
     used[slice] = 0;
     keys[slice].clear();
+    draws[slice].clear();
     pending[slice] = false;
     Print();
 }
@@ -95,6 +100,7 @@ void GpuProfiler::Collect(u32 which) {
         auto& total = totals[keys[which][i]];
         total.ms += ms;
         ++total.segments;
+        total.draws += draws[which][i];
     }
     ++frames;
 }
@@ -115,8 +121,10 @@ void GpuProfiler::Print() {
                 static_cast<unsigned long long>(frames), sorted.size());
     for (size_t i = 0; i < std::min<size_t>(sorted.size(), 30); ++i) {
         const auto& [key, total] = sorted[i];
-        std::printf("  %6.3f ms/frame %5.1f/frame  %s\n", total.ms / frames,
-                    double(total.segments) / frames, described[key].c_str());
+        std::printf("  %6.3f ms/frame %5.1f/frame %6.1f draws/pass  %s\n", total.ms / frames,
+                    double(total.segments) / frames,
+                    total.segments ? double(total.draws) / total.segments : 0.0,
+                    described[key].c_str());
     }
     totals.clear();
     frames = 0;

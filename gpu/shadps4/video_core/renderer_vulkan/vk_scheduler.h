@@ -699,7 +699,8 @@ public:
     void BeginRendering(const RenderState& new_state);
 
     /// Ends current rendering scope.
-    void EndRendering();
+    /// sanctuary: `caller` is counted as the reason when a scope was open (PassStats).
+    void EndRendering(std::source_location caller = std::source_location::current());
 
     /// sanctuary: SANCTUARY_FULL_BARRIERS=1 records a full memory barrier around every render pass and
     /// every compute dispatch, to tell a missing barrier from everything else.
@@ -919,6 +920,9 @@ private:
     void RecorderThread(std::stop_token stoken);
 
     void SubmitExecution(SubmitInfo& info);
+
+    /// sanctuary: EndRendering without counting a reason.
+    void EndRenderingScope();
 
     void PriorityPendingOpsThread(std::stop_token stoken);
 

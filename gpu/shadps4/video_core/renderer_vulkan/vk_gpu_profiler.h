@@ -52,6 +52,13 @@ public:
         return other == &scheduler;
     }
 
+    /// A draw recorded in the open segment (printed as draws per segment).
+    void CountDraw() noexcept {
+        if (!paused && !draws[slice].empty()) {
+            ++draws[slice].back();
+        }
+    }
+
     /// At the display pass: closes the frame's last segment, reads an old frame's results.
     void BeginFrame();
 
@@ -71,6 +78,7 @@ private:
     double period_ns = 1.0;
     u32 slice = 0;
     std::array<std::vector<u64>, NumSlices> keys; ///< label of each timestamp but the last
+    std::array<std::vector<u32>, NumSlices> draws; ///< draws after each timestamp but the last
     std::array<u32, NumSlices> used{};
     std::array<bool, NumSlices> pending{};
     std::array<u64, NumSlices> ticks{}; ///< scheduler tick of each pending slice's last timestamp
@@ -79,6 +87,7 @@ private:
     struct Total {
         double ms = 0;
         u64 segments = 0;
+        u64 draws = 0;
     };
     std::unordered_map<u64, Total> totals;
     u64 frames = 0;

@@ -66,6 +66,10 @@ struct Values {
     /// Ground-truth ambient occlusion replacing Diablo III's SSAO upscale output (vk_gtao.cpp),
     /// dw8xl.ini `gtao` (off, low, high). Live, opt-in, falls back to stock SSAO.
     std::atomic<int> gtao{GtaoOff};
+    /// DW8XL depth of field (dw8xl.ini `depth_of_field`, `dof_strength` in percent): scales the
+    /// circle of confusion the game writes (vk_pipeline_cache.cpp Dw8DofCocScale). At start.
+    std::atomic<bool> depth_of_field{true};
+    std::atomic<int> dof_strength{100};
     std::atomic<int> rcas_strength{75};
     /// Set by the presenter: sharpening ran on the last frame (it needs FSR 1 when the game's
     /// image is smaller than the window).

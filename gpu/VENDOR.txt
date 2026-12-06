@@ -23,3 +23,6 @@ Backported 2026-12-06 (audit of b4e7ae7..41aa1529):
   writes and reads within a wave (#5285), 08225c2b singleton dimensions in the LDS barrier
   analysis (#5429); and fecfbed0 colour images never bound as stencil (#5118), 9ac8b23b
   CLEAR_STATE register defaults (#5668), 14ada48a FMASK decompress eliminates fast clears (#5283).
+  Then c4952908 NaN handling (#5257, GitHub #15): NMin/NMax for MIN3/MAX3/MED3 instead of
+  AMD trinary min/max, unordered V_CMP_N*, DX10_CLAMP-aware saturate (NClamp; OpNClamp added to
+  sirit), without the cache version bump; our V_MAC/V_MAD_LEGACY already used the legacy multiply.

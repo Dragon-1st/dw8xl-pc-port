@@ -104,6 +104,7 @@ DLSS 需要 NVIDIA 的运行库 DLL，本仓库不包含；打包时如果有该
 | `split_submit` | 开启 | 每 500 个绘制就把已录制的工作提交给 GPU，让 GPU 在 CPU 继续录制时先做前半帧。若出现闪烁或花屏，在 `UserData\dw8xl.ini` 里写 `split_submit=0`（或关掉游戏内菜单的「Split GPU submissions (experimental)」，或设置 `SANCTUARY_SPLIT_SUBMIT=0`）。 |
 | `SANCTUARY_STREAMOUT=1` | 关闭 | 实验性：把几何着色器的流输出（火焰粒子）按 Vulkan transform feedback 运行，而不是跳过这些绘制。会掉约 10 FPS。只能通过环境变量开启。 |
 | `glyph_style` | auto | 游戏里的按键图标：`auto` 在连接 Xbox 类手柄时显示 Xbox 图标，`xbox` 总是显示，`playstation` 不替换（启动器「手柄」页）。图标跟随手柄的按键映射。仅港版（CUSA00159）。 |
+| `depth_of_field`、`dof_strength` | 1、100 | 游戏的景深（远景、近景模糊）：`depth_of_field=0` 关闭，`dof_strength` 0–100 减弱（100 = 原版效果）。启动器「显示与画质」页。下次开始游戏时生效。 |
 | `SANCTUARY_DUMP_TEXTURES=1` | 关闭 | 把游戏上传的每张贴图按内容哈希命名、以 DDS 导出到 `UserData\user\texture_dump`。同名、同尺寸同格式的 DDS 放进 `UserData\user\textures` 即可替换这张贴图。只能通过环境变量开启。 |
 
 ## 从源码编译

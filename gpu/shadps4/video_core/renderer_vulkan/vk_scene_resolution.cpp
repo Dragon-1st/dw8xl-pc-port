@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 #include "video_core/renderer_vulkan/vk_scene_resolution.h"
 #include "video_core/renderer_vulkan/vk_instance.h"
+#include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "video_core/renderer_vulkan/vk_runtime.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
 #include "video_core/renderer_vulkan/vk_shader_util.h"
@@ -143,6 +144,7 @@ void SceneTargets::Transition(Entry& e, vk::ImageAspectFlags aspect, vk::ImageLa
         .oldLayout = e.layout, .newLayout = layout,
         .image = e.image, .subresourceRange = {aspect, 0, 1, 0, 1},
     };
+    PassStats::Barrier(std::source_location::current(), 1, 0, 0);
     scheduler.Record([barrier](vk::CommandBuffer cmd) {
         cmd.pipelineBarrier2({.imageMemoryBarrierCount = 1, .pImageMemoryBarriers = &barrier});
     });
@@ -430,12 +432,14 @@ vk::ImageView SceneTargets::View(Entry& e, const VideoCore::Image& original,
     return result;
 }
 SceneTargets::Target SceneTargets::Attachment(VideoCore::ImageId id,
-                                               const VideoCore::ImageViewInfo& info, bool contents_may_change) {
+                                               const VideoCore::ImageViewInfo& info, bool contents_may_change,
+                                               bool feedback) {
     auto& original = *lookup(id, 0);
     auto& e = Get(id, info.range.base.level);
     const bool depth = original.info.props.is_depth;
     const auto layout = depth ? vk::ImageLayout::eDepthStencilAttachmentOptimal
-                              : vk::ImageLayout::eColorAttachmentOptimal;
+                        : feedback ? FeedbackLayout()
+                                   : vk::ImageLayout::eColorAttachmentOptimal;
     // Consecutive draws can stay in the same render pass.
     if (e.layout != layout) {
         Transition(e, original.aspect_mask, layout,
@@ -477,6 +481,34 @@ std::optional<SceneTargets::Target> SceneTargets::SampleProxy(
     auto& e = *entries.find(Key(image.image_uid, level))->second;
     const auto layout = PrepareSample(image, level);
     return Target{e.image, View(e, image, info), layout, e.image.image_ci.usage};
+}
+vk::ImageLayout SceneTargets::FeedbackLayout() const {
+    // Proxies copy the native image's create info: the feedback usage when it is supported.
+    return instance.IsAttachmentFeedbackLoopLayoutSupported()
+               ? vk::ImageLayout::eAttachmentFeedbackLoopOptimalEXT
+               : vk::ImageLayout::eGeneral;
+}
+std::optional<SceneTargets::Target> SceneTargets::FeedbackProxy(
+    const VideoCore::Image& image, const VideoCore::ImageViewInfo& info) {
+    const u32 level = info.range.base.level;
+    if (!ProxyCurrent(image, level, info.range.extent.levels)) {
+        return std::nullopt;
+    }
+    auto& e = *entries.find(Key(image.image_uid, level))->second;
+    Transition(e, image.aspect_mask, FeedbackLayout(),
+               vk::PipelineStageFlagBits2::eVertexShader |
+                   vk::PipelineStageFlagBits2::eFragmentShader |
+                   vk::PipelineStageFlagBits2::eColorAttachmentOutput,
+               vk::AccessFlagBits2::eShaderSampledRead | vk::AccessFlagBits2::eColorAttachmentRead |
+                   vk::AccessFlagBits2::eColorAttachmentWrite);
+    return Target{e.image, View(e, image, info), e.layout, e.image.image_ci.usage};
+}
+void SceneTargets::KeepFeedback(const VideoCore::Image& image, u32 level) {
+    const auto it = entries.find(Key(image.image_uid, level));
+    if (it == entries.end() || it->second->layout == FeedbackLayout()) return;
+    Transition(*it->second, image.aspect_mask, FeedbackLayout(),
+               vk::PipelineStageFlagBits2::eVertexShader | vk::PipelineStageFlagBits2::eFragmentShader,
+               vk::AccessFlagBits2::eShaderSampledRead);
 }
 SceneTargets::Target SceneTargets::Read(VideoCore::ImageId id,
                                        const VideoCore::ImageViewInfo& info,

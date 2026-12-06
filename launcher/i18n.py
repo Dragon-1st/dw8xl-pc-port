@@ -191,6 +191,12 @@ EN = {
     '画面比例': 'Aspect ratio',
     '渲染分辨率': 'Render resolution',
     '镜头距离': 'Camera distance',
+    '景深': 'Depth of field',
+    '远景 / 近景模糊': 'Distance / near blur',
+    '战斗中远处背景（和贴近镜头的物体）的模糊。强度 0–100：100 为游戏原样，'
+    '数值越小越清晰；关闭等于 0。':
+        'The blur of the distant background (and of things right in front of the camera) in battle. '
+        'Strength 0–100: 100 is the game as it is, lower is sharper; off is the same as 0.',
     '超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。':
         'Ultrawide: the 3D scene fills the full width; the HUD, menus and cutscenes stay 16:9 and centered. '
         'On a 16:9 screen it is letterboxed.',

@@ -77,7 +77,7 @@ INI_DEFAULTS = {'display_mode': 'windowed', 'anisotropy': '16', 'fxaa': '0', 'rc
                 'rcas_strength': '75', 'show_fps': '0', 'vibration': '100', 'mouse_lock': '0',
                 'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1',
                 'render_resolution': 'native', 'camera_distance': '100', 'output_res': '1920x1080',
-                'glyph_style': 'auto'}
+                'glyph_style': 'auto', 'depth_of_field': '1', 'dof_strength': '100'}
 # dw8xl.ini glyph_style: the button icons in the game (run.py, scripts/button_icons.py).
 GLYPH_STYLES = [('auto', tr('自动（按连接的手柄）')), ('xbox', 'Xbox'), ('playstation', 'PlayStation')]
 TEMPORAL_AA = [('off', tr('关')), ('fsr3', 'FSR 3'), ('dlss', tr('DLSS（NVIDIA RTX）'))]
@@ -378,6 +378,8 @@ class Launcher(tk.Tk):
             'object_motion': tk.BooleanVar(value=ini['object_motion'] == '1'),
             'rcas': tk.BooleanVar(value=ini['rcas'] == '1'),
             'rcas_strength': tk.IntVar(value=int(ini['rcas_strength'] or 75)),
+            'depth_of_field': tk.BooleanVar(value=ini['depth_of_field'] != '0'),
+            'dof_strength': tk.IntVar(value=int(ini['dof_strength'] or 100)),
             'vibration': tk.IntVar(value=int(ini['vibration'] or 100)),
             'mouse_lock': tk.BooleanVar(value=ini['mouse_lock'] == '1'),
             'glyph_style': tk.StringVar(value=dict(GLYPH_STYLES).get(ini['glyph_style'], GLYPH_STYLES[0][1])),
@@ -586,8 +588,15 @@ class Launcher(tk.Tk):
                               width=8, values=[n for _, n in CAMERA_DISTANCES])
         self.tip(camera, tr('战斗中镜头离人物的远近。'))
         self.row(page, 11, tr('镜头距离'), camera)
-        self.note(page, 12, tr('以上设置都在下次启动游戏时生效；把鼠标停在选项上会显示详细说明。'))
-        self.note(page, 13, tr('游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
+        dof = ttk.Frame(page)
+        dof_check = ttk.Checkbutton(dof, variable=self.v['depth_of_field'], text=tr('远景 / 近景模糊'))
+        dof_check.pack(side='left')
+        self.tip(dof_check, tr('战斗中远处背景（和贴近镜头的物体）的模糊。强度 0–100：100 为游戏原样，'
+                               '数值越小越清晰；关闭等于 0。'))
+        ttk.Scale(dof, from_=0, to=100, variable=self.v['dof_strength'], length=160).pack(side='left', padx=6)
+        self.row(page, 12, tr('景深'), dof)
+        self.note(page, 13, tr('以上设置都在下次启动游戏时生效；把鼠标停在选项上会显示详细说明。'))
+        self.note(page, 14, tr('游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
                               'Alt+F4 直接退出。'))
 
     def page_keys(self, page):
@@ -993,6 +1002,8 @@ class Launcher(tk.Tk):
         write_ini({'display_mode': {n: k for k, n in DISPLAY_MODES}.get(self.v['display'].get(), 'windowed'),
                    'anisotropy': self.v['anisotropy'].get(), 'fxaa': int(self.v['fxaa'].get()),
                    'rcas': int(self.v['rcas'].get()), 'rcas_strength': int(self.v['rcas_strength'].get()),
+                   'depth_of_field': int(self.v['depth_of_field'].get()),
+                   'dof_strength': int(self.v['dof_strength'].get()),
                    'show_fps': int(self.v['show_fps'].get()), 'vibration': int(self.v['vibration'].get()),
                    'mouse_lock': int(self.v['mouse_lock'].get()),
                    'glyph_style': {n: k for k, n in GLYPH_STYLES}.get(self.v['glyph_style'].get(), 'auto'),

@@ -144,6 +144,8 @@ public:
         u32 is_target : 1;
         u32 needs_rebind : 1;
         u32 force_general : 1;
+        u32 proxy_feedback : 1; ///< sanctuary: sampled from its scene proxy while a target
+        u32 native_sampled : 1; ///< sanctuary: a binding of this draw reads the native image
     } binding{};
     struct {
         u32 texture : 1;
