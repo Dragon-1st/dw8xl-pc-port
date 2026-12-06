@@ -214,6 +214,11 @@ public:
         return amd_shader_explicit_vertex_parameter;
     }
 
+    /// sanctuary: true when stream-out runs as transform feedback (VK_EXT_transform_feedback).
+    bool IsTransformFeedbackSupported() const {
+        return transform_feedback;
+    }
+
     /// sanctuary: true when swapchains can refuse exclusive fullscreen (VK_EXT_full_screen_exclusive).
     bool IsFullScreenExclusiveSupported() const {
         return full_screen_exclusive;
@@ -595,6 +600,7 @@ private:
     bool vertex_input_dynamic_state{};
     bool list_restart{};
     bool full_screen_exclusive{};
+    bool transform_feedback{};
     bool provoking_vertex{};
     bool shader_stencil_export{};
     bool image_load_store_lod{};

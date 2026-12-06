@@ -98,6 +98,8 @@ void Set(Values& v, const std::string& key, const std::string& value) {
         v.fps_limit = SanctuaryGraphics::ParseFpsLimit(i);
     } else if (key == "async_shaders") {
         v.async_shaders = i != 0;
+    } else if (key == "split_submit") {
+        v.split_submit = i != 0;
     } else if (key == "fsr1") {
         // SanctuaryPort: FSR 1 is back (launcher Graphics, in-game Image): Diablo III renders
         // below the window with its resolution patches and FSR 1 upscales the picture.
@@ -198,7 +200,7 @@ void Load() {
         {"SANCTUARY_ANISOTROPY", "anisotropy"},            {"SANCTUARY_VIBRATION", "vibration"},
         {"SANCTUARY_MOUSE_PROMPT_DISTANCE", "mouse_prompt_distance"}, {"SANCTUARY_MOUSE_LOCK", "mouse_lock"},
         {"SANCTUARY_MOUSE_AIM_STYLE", "mouse_aim_style"}, {"SANCTUARY_VSYNC", "vsync"}, {"SANCTUARY_MOUSE_AIM_SENSITIVITY", "mouse_aim_sensitivity"},
-        {"SANCTUARY_GTAO", "gtao"},
+        {"SANCTUARY_GTAO", "gtao"},                        {"SANCTUARY_SPLIT_SUBMIT", "split_submit"},
     };
     for (const auto& [env, key] : env_keys) {
         if (const char* value = std::getenv(env); value && value[0]) {
@@ -363,7 +365,7 @@ static void SaveOwnKeys(FILE* file) {
                  resolution_names[std::clamp(v.render_resolution.load(), 0, int(resolution_names.size()) - 1)].c_str(),
                  v.engine_fps.load(), int(v.deferred_readback.load()), int(v.stale_readback.load()),
                  int(v.restart_unconfirmed.load()));
-    std::fprintf(file, "fxaa=%d\n", int(v.fxaa.load()));
+    std::fprintf(file, "fxaa=%d\nsplit_submit=%d\n", int(v.fxaa.load()), int(v.split_submit.load()));
     const int gtao = v.gtao.load();
     std::fprintf(file, "gtao=%s\n", gtao == GtaoHigh ? "high" : gtao == GtaoLow ? "low" : "off");
     std::fprintf(file, "anisotropy=%d\nvibration=%d\nmouse_prompt_distance=%d\nmouse_lock=%d\nmouse_aim_style=%d\n"

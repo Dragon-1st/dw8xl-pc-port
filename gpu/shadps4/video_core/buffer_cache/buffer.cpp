@@ -154,6 +154,14 @@ void UniqueBuffer::Create(vk::BufferCreateInfo& buffer_ci, MemoryType mem_type,
     }
 }
 
+vk::BufferUsageFlags GuestBufferUsage(const Vulkan::Instance& instance) {
+    if (!instance.IsTransformFeedbackSupported()) {
+        return AllFlags;
+    }
+    return AllFlags | vk::BufferUsageFlagBits::eTransformFeedbackBufferEXT |
+           vk::BufferUsageFlagBits::eTransformFeedbackCounterBufferEXT;
+}
+
 Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes_,
                MemoryType mem_type_, std::string_view debug_name)
     : cpu_addr{cpu_addr_}, size_bytes{size_bytes_}, mem_type{mem_type_},
@@ -161,7 +169,7 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
 
     vk::BufferCreateInfo buffer_ci = {
         .size = size_bytes,
-        .usage = AllFlags,
+        .usage = GuestBufferUsage(instance),
         .sharingMode = vk::SharingMode::eExclusive,
     };
     VmaAllocationInfo alloc_info{};
@@ -195,7 +203,7 @@ Buffer::Buffer(const Vulkan::Instance& instance, VAddr cpu_addr_, u64 size_bytes
     const vk::BufferCreateInfo buffer_ci = {
         .pNext = &external_ci,
         .size = size_bytes,
-        .usage = AllFlags,
+        .usage = GuestBufferUsage(instance),
         .sharingMode = vk::SharingMode::eExclusive,
     };
     const auto [host_result, host_props] =

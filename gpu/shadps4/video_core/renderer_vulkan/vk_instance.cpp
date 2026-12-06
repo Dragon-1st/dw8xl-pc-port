@@ -290,6 +290,7 @@ bool Instance::CreateDevice() {
         vk::PhysicalDeviceRobustness2FeaturesEXT,
         vk::PhysicalDeviceExtendedDynamicState3FeaturesEXT,
         vk::PhysicalDevicePrimitiveTopologyListRestartFeaturesEXT,
+        vk::PhysicalDeviceTransformFeedbackFeaturesEXT,
         vk::PhysicalDeviceShaderAtomicFloat2FeaturesEXT,
         vk::PhysicalDeviceWorkgroupMemoryExplicitLayoutFeaturesKHR,
         vk::PhysicalDeviceImage2DViewOf3DFeaturesEXT, vk::PhysicalDeviceShaderClockFeaturesKHR,
@@ -382,6 +383,13 @@ bool Instance::CreateDevice() {
     list_restart = add_extension(VK_EXT_PRIMITIVE_TOPOLOGY_LIST_RESTART_EXTENSION_NAME);
     if (const char* fse = FullScreenExclusiveExtension()) {
         full_screen_exclusive = add_extension(fse);
+    }
+    // sanctuary: stream-out (DW8XL's fire particles) as transform feedback. Experimental: only with
+    // SANCTUARY_STREAMOUT=1 (else those geometry shader draws are skipped as before).
+    if (const char* so_env = std::getenv("SANCTUARY_STREAMOUT"); so_env && so_env[0] == '1') {
+        transform_feedback =
+            feature_chain.get<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>().transformFeedback &&
+            add_extension(VK_EXT_TRANSFORM_FEEDBACK_EXTENSION_NAME);
     }
     if (list_restart) {
         list_restart_features =
@@ -669,6 +677,9 @@ bool Instance::CreateDevice() {
             .primitiveTopologyPatchListRestart =
                 list_restart_features.primitiveTopologyPatchListRestart,
         },
+        vk::PhysicalDeviceTransformFeedbackFeaturesEXT{
+            .transformFeedback = true,
+        },
         vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR{
             .fragmentShaderBarycentric = true,
         },
@@ -758,6 +769,9 @@ bool Instance::CreateDevice() {
     }
     if (!list_restart) {
         device_chain.unlink<vk::PhysicalDevicePrimitiveTopologyListRestartFeaturesEXT>();
+    }
+    if (!transform_feedback) {
+        device_chain.unlink<vk::PhysicalDeviceTransformFeedbackFeaturesEXT>();
     }
     if (!fragment_shader_barycentric) {
         device_chain.unlink<vk::PhysicalDeviceFragmentShaderBarycentricFeaturesKHR>();

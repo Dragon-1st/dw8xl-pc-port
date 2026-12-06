@@ -56,6 +56,9 @@ struct Values {
     std::atomic<bool> vsync{true};
     std::atomic<int> fps_limit{0};
     std::atomic<bool> async_shaders{true};
+    /// Experimental: hand recorded GPU work over in parts (every 500 draws) instead of once per
+    /// game submission, so the GPU starts earlier (vk_rasterizer.cpp MaybeSplitSubmission). Live.
+    std::atomic<bool> split_submit{true};
     std::atomic<bool> fsr1{false};
     std::atomic<bool> rcas{true};
     /// FXAA of the finished frame while FSR 3 is off (vk_fxaa.cpp), dw8xl.ini `fxaa`.

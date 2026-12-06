@@ -763,12 +763,45 @@ void EmitContext::DefineOutputs() {
             Name(id, fmt::format("out_attr{}", attr_id));
             output_params[attr_id] = GetAttributeInfo(AmdGpu::NumberFormat::Float, id, 4, true);
         }
+        DefineXfbOutputs();
         break;
     }
     case SwStage::Compute:
         break;
     default:
         UNREACHABLE();
+    }
+}
+
+void EmitContext::DefineXfbOutputs() {
+    // sanctuary: stream-out. GCN's copy shader writes its stream-out buffer with tbuffer stores
+    // (copy_shader.cpp lists them); here those stored components become transform feedback
+    // outputs laid out like the stores: one output per 16 bytes of the stream-out vertex.
+    const auto& copy = info.gs_copy_data;
+    const u32 stride = runtime_info.hw.gs.xfb_stride;
+    if (!stride || !copy.xfb_supported || copy.xfb_stores.empty()) {
+        return;
+    }
+    u32 end = 0;
+    for (const auto& store : copy.xfb_stores) {
+        end = std::max(end, store.offset + 4);
+    }
+    if (end > stride) {
+        return;
+    }
+    std::vector<std::pair<Id, u32>> chunks;
+    for (u32 ofs = 0, k = 0; ofs < end; ofs += 16, ++k) {
+        const u32 comps = std::min(4u, (end - ofs) / 4);
+        const Id id{DefineOutput(F32[comps], copy.num_attrs + k)};
+        Name(id, fmt::format("xfb_out{}", k));
+        Decorate(id, spv::Decoration::XfbBuffer, 0u);
+        Decorate(id, spv::Decoration::XfbStride, stride);
+        Decorate(id, spv::Decoration::Offset, ofs);
+        chunks.emplace_back(id, comps);
+    }
+    for (const auto& store : copy.xfb_stores) {
+        const auto& [id, comps] = chunks[store.offset / 16];
+        xfb_targets.push_back({store.attr, store.comp, id, (store.offset % 16) / 4, comps});
     }
 }
 

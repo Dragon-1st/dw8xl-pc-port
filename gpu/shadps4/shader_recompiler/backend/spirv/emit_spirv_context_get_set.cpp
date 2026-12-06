@@ -275,6 +275,20 @@ Id EmitGetAttributeU32(EmitContext& ctx, IR::Attribute attr, u32 comp) {
 }
 
 void EmitSetAttribute(EmitContext& ctx, IR::Attribute attr, Id value, u32 element) {
+    // sanctuary: a component the copy shader also streams out: written to its transform
+    // feedback output too (EmitContext::DefineXfbOutputs).
+    for (const auto& target : ctx.xfb_targets) {
+        if (target.attr != attr || target.comp != element) {
+            continue;
+        }
+        if (target.var_comps == 1) {
+            ctx.OpStore(target.var, value);
+        } else {
+            const Id pointer_type = ctx.TypePointer(spv::StorageClass::Output, ctx.F32[1]);
+            ctx.OpStore(ctx.OpAccessChain(pointer_type, target.var, ctx.ConstU32(target.var_comp)),
+                        value);
+        }
+    }
     const auto op_store = [&](Id pointer) {
         const auto [component_type, is_integer] = OutputAttrComponentType(ctx, attr);
         if (is_integer) {

@@ -43,6 +43,10 @@ constexpr vk::BufferUsageFlags ReadFlags =
 constexpr vk::BufferUsageFlags AllFlags =
     ReadFlags | vk::BufferUsageFlagBits::eTransferDst | vk::BufferUsageFlagBits::eStorageBuffer;
 
+/// sanctuary: AllFlags, plus the transform feedback buffer and counter usages when the device
+/// runs stream-out as transform feedback (any guest buffer can be a stream-out target).
+vk::BufferUsageFlags GuestBufferUsage(const Vulkan::Instance& instance);
+
 struct UniqueBuffer {
     explicit UniqueBuffer(vk::Device device, VmaAllocator allocator);
     ~UniqueBuffer();

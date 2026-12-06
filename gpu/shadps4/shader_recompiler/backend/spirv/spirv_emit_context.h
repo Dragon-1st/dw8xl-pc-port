@@ -393,6 +393,16 @@ public:
     Id output_attr_array;
     std::array<SpirvAttribute, IR::NumParams> input_params{};
     std::array<SpirvAttribute, IR::NumParams> output_params{};
+    /// sanctuary: geometry shader stream-out: an exported attribute component that is also
+    /// written to transform feedback output `var` (component var_comp of var_comps).
+    struct XfbTarget {
+        IR::Attribute attr;
+        u32 comp;
+        Id var;
+        u32 var_comp;
+        u32 var_comps;
+    };
+    std::vector<XfbTarget> xfb_targets;
     std::array<SpirvAttribute, IR::NumRenderTargets> frag_outputs{};
 
     Id uf11_to_f32{};
@@ -410,6 +420,7 @@ private:
     void DefineInterfaces();
     void DefineInputs();
     void DefineVertexBlock();
+    void DefineXfbOutputs();
     void DefineOutputs();
     void DefinePushDataBlock();
     void DefineBuffers();

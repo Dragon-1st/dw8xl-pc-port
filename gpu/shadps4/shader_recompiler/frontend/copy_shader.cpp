@@ -20,14 +20,21 @@ CopyShaderData ParseCopyShader(std::span<const u32> code) {
     std::array<s32, 256> sources{};
     sources.fill(-1);
 
+    std::array<std::pair<s32, u32>, 104> sharp_loads{};
+    sharp_loads.fill({-1, 0});
+
     CopyShaderData data{};
     auto last_attr{IR::Attribute::Position0};
     while (!code_slice.atEnd()) {
         auto inst = decoder.decodeInstruction(code_slice);
         switch (inst.opcode) {
         case Gcn::Opcode::S_LSHL_B32: {
-            ASSERT(inst.src[0].field == Gcn::OperandField::SignedConstIntPos &&
-                   inst.src[1].field == Gcn::OperandField::SignedConstIntPos);
+            // sanctuary: stream-out copy shaders also shift SGPR inputs (the buffer offset).
+            if (inst.src[0].field != Gcn::OperandField::SignedConstIntPos ||
+                inst.src[1].field != Gcn::OperandField::SignedConstIntPos) {
+                sources[inst.dst[0].code] = -1;
+                break;
+            }
             sources[inst.dst[0].code] =
                 (inst.src[0].code - Gcn::OperandFieldRange::SignedConstIntPosMin + 1)
                 << (inst.src[1].code - Gcn::OperandFieldRange::SignedConstIntPosMin + 1);
@@ -46,8 +53,11 @@ CopyShaderData ParseCopyShader(std::span<const u32> code) {
             break;
         }
         case Gcn::Opcode::S_BFM_B32: {
-            ASSERT(inst.src[0].field == Gcn::OperandField::SignedConstIntPos &&
-                   inst.src[1].field == Gcn::OperandField::SignedConstIntPos);
+            if (inst.src[0].field != Gcn::OperandField::SignedConstIntPos ||
+                inst.src[1].field != Gcn::OperandField::SignedConstIntPos) {
+                sources[inst.dst[0].code] = -1;
+                break;
+            }
             const auto src0 = inst.src[0].code - Gcn::OperandFieldRange::SignedConstIntPosMin + 1;
             const auto src1 = inst.src[1].code - Gcn::OperandFieldRange::SignedConstIntPosMin + 1;
             sources[inst.dst[0].code] = ((1 << src0) - 1) << src1;
@@ -80,6 +90,49 @@ CopyShaderData ParseCopyShader(std::span<const u32> code) {
                 offsets[inst.src[1].code] += sources[index];
             }
             data.num_comps++;
+            break;
+        }
+        case Gcn::Opcode::S_LOAD_DWORDX4: {
+            // sanctuary: a V# loaded from memory: remember where from (for stream-out).
+            if (inst.control.smrd.imm && inst.dst[0].code + 3 < sharp_loads.size()) {
+                sharp_loads[inst.dst[0].code] = {s32(inst.src[0].code * 2),
+                                                 u32(inst.control.smrd.offset)};
+            }
+            break;
+        }
+        case Gcn::Opcode::TBUFFER_STORE_FORMAT_X:
+        case Gcn::Opcode::TBUFFER_STORE_FORMAT_XY:
+        case Gcn::Opcode::TBUFFER_STORE_FORMAT_XYZ:
+        case Gcn::Opcode::TBUFFER_STORE_FORMAT_XYZW: {
+            // sanctuary: a stream-out write. Only 32-bit formats (they store the raw exported
+            // values); the stored VGPRs must be ones loaded from the GSVS ring and exported.
+            const u32 count = u32(inst.opcode) - u32(Gcn::Opcode::TBUFFER_STORE_FORMAT_X) + 1;
+            const auto& mtbuf = inst.control.mtbuf;
+            const u32 dfmt = mtbuf.dfmt;
+            const bool is_32bit = dfmt == 4 || dfmt == 11 || dfmt == 13 || dfmt == 14;
+            const u32 sharp_reg = inst.src[2].code * 4;
+            if (!is_32bit || sharp_reg >= sharp_loads.size() || sharp_loads[sharp_reg].first < 0) {
+                data.xfb_supported = false;
+                break;
+            }
+            if (data.xfb_sharp_sgpr < 0) {
+                data.xfb_sharp_sgpr = sharp_loads[sharp_reg].first;
+                data.xfb_sharp_offset = sharp_loads[sharp_reg].second;
+            } else if (data.xfb_sharp_sgpr != sharp_loads[sharp_reg].first ||
+                       data.xfb_sharp_offset != sharp_loads[sharp_reg].second) {
+                data.xfb_supported = false; // more than one stream-out buffer
+            }
+            for (u32 i = 0; i < count; ++i) {
+                const u32 vgpr = inst.src[1].code + i;
+                const s32 ring_ofs = vgpr < offsets.size() ? offsets[vgpr] : -1;
+                const auto it = ring_ofs < 0 ? data.attr_map.end() : data.attr_map.find(ring_ofs);
+                if (it == data.attr_map.end()) {
+                    data.xfb_supported = false;
+                    continue;
+                }
+                data.xfb_stores.push_back({it->second.first, it->second.second,
+                                           u32(mtbuf.offset) + i * 4});
+            }
             break;
         }
         default:

@@ -237,6 +237,7 @@ bool PipelinedOpcode(PM4ItOpcode opcode) {
     case PM4ItOpcode::DispatchIndirect:
     case PM4ItOpcode::WriteData:     // run in order on the recording thread (RunInOrder)
     case PM4ItOpcode::DmaData:
+    case PM4ItOpcode::StrmoutBufferUpdate: // runs in order (RunInOrder), or is ignored
     case PM4ItOpcode::SetPredication: // not implemented (ignored): nothing to wait for. God of
                                       // War III sets it around most draws; draining for it was
                                       // ~60% of the GPU thread's time (15-30k drains/s).
@@ -312,6 +313,11 @@ void RunZpassDump(Vulkan::Rasterizer& rasterizer, const u8* data) {
     for (s32 i = 0; i < dump.pairs; ++i, results += 2) {
         *results = dump.value;
     }
+}
+
+// sanctuary: IT_STRMOUT_BUFFER_UPDATE, in order with the draws (vk_stream_out.h).
+void RunStrmoutBufferUpdate(Vulkan::Rasterizer& rasterizer, const u8* data) {
+    rasterizer.StreamOutUpdate(*reinterpret_cast<const PM4CmdStrmoutBufferUpdate*>(data));
 }
 
 void RunDmaData(Vulkan::Rasterizer& rasterizer, const u8* data) {
@@ -1334,12 +1340,11 @@ Liverpool::Task Liverpool::ProcessGraphics(std::span<const u32> dcb, std::span<c
             }
             case PM4ItOpcode::StrmoutBufferUpdate: {
                 const auto* strmout = reinterpret_cast<const PM4CmdStrmoutBufferUpdate*>(header);
-                LOG_WARNING(Render_Vulkan,
-                            "Unimplemented IT_STRMOUT_BUFFER_UPDATE, update_memory = {}, "
-                            "source_select = {}, buffer_select = {}",
-                            strmout->update_memory.Value(),
-                            magic_enum::enum_name(strmout->source_select.Value()),
-                            strmout->buffer_select.Value());
+                if (rasterizer && rasterizer->StreamOutSupported()) {
+                    rasterizer->RunInOrder(&RunStrmoutBufferUpdate, strmout, sizeof(*strmout));
+                    break;
+                }
+                // Stream-out is off: the geometry shaders that use it are skipped (vk_pipeline_cache).
                 break;
             }
             case PM4ItOpcode::GetLodStats: {

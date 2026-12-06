@@ -43,7 +43,7 @@ static constexpr spv::ExecutionMode GetInputPrimitiveType(AmdGpu::PrimitiveType 
 static constexpr spv::ExecutionMode GetOutputPrimitiveType(AmdGpu::GsOutputPrimitiveType type) {
     switch (type) {
     case AmdGpu::GsOutputPrimitiveType::PointList:
-        return spv::ExecutionMode::OutputVertices;
+        return spv::ExecutionMode::OutputPoints; // sanctuary: was OutputVertices (no operand: invalid)
     case AmdGpu::GsOutputPrimitiveType::LineStrip:
         return spv::ExecutionMode::OutputLineStrip;
     case AmdGpu::GsOutputPrimitiveType::TriangleStrip:
@@ -439,6 +439,10 @@ void DefineEntryPoint(const Info& info, EmitContext& ctx, Id main) {
                              ctx.runtime_info.hw.gs.output_vertices);
         ctx.AddExecutionMode(main, spv::ExecutionMode::Invocations,
                              ctx.runtime_info.hw.gs.num_invocations);
+        if (!ctx.xfb_targets.empty()) { // sanctuary: stream-out as transform feedback
+            ctx.AddCapability(spv::Capability::TransformFeedback);
+            ctx.AddExecutionMode(main, spv::ExecutionMode::Xfb);
+        }
         break;
     default:
         UNREACHABLE_MSG("Stage {}", u32(info.hw_stage));

@@ -471,6 +471,9 @@ void PerformanceTab() {
                   int(G::FramesQueued.size()), "More frames queued: steadier FPS, slower response to input.");
         CheckRow("Compile new shaders in the background", s.async_shaders,
                  "Fewer stutters in new areas; an object or effect may appear a moment later.");
+        CheckRow("Split GPU submissions (experimental)", s.split_submit,
+                 "The GPU starts on a frame while the rest is still prepared: higher FPS when the "
+                 "GPU is the limit. Turn off if the picture flickers or breaks.");
         ImGui::EndTable();
     }
     ImGui::SeparatorText("Applied on restart");

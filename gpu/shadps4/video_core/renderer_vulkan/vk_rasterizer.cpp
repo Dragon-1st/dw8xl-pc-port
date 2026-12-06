@@ -63,6 +63,7 @@ Rasterizer::Rasterizer(const Instance& instance_, Scheduler& scheduler_, Runtime
     // Object motion first: it fixes the buffer addresses the motion shader variants embed.
     object_motion = std::make_unique<ObjectMotion>(instance, scheduler);
     camera_motion = std::make_unique<CameraMotion>(instance, scheduler, texture_cache, runtime);
+    stream_out = std::make_unique<StreamOut>(instance, scheduler, runtime, buffer_cache);
     camera_motion->SetObjectMotion(object_motion.get());
     upscaler = std::make_unique<TemporalUpscaler>(instance, scheduler, texture_cache, runtime,
                                                   *camera_motion, *scene_targets);
@@ -924,6 +925,14 @@ bool Rasterizer::GpuClockStamp(u64* address) {
     return guest_clock && guest_clock->Stamp(address);
 }
 
+void Rasterizer::StreamOutUpdate(const AmdGpu::PM4CmdStrmoutBufferUpdate& packet) {
+    stream_out->Update(packet);
+}
+
+bool Rasterizer::StreamOutSupported() const {
+    return instance.IsTransformFeedbackSupported();
+}
+
 bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 toggle) {
     if (!UseDrawPipe() || SanctuaryToggle::Disabled(toggle)) {
         DrainDrawPipe(DrawPipe::ReasonRasterizer);
@@ -1064,6 +1073,7 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
         self.DrawRecord(static_cast<const GraphicsPipeline*>(packet.pipeline), packet.prepared,
                         packet.is_indexed, packet.index_offset);
     }
+    self.MaybeSplitSubmission();
     Shader::Info::num_ud_snapshots = 0;
     self.num_ring_stages = 0;
     if (self.constant_ring) {
@@ -1240,6 +1250,30 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
         return;
     }
     DrawRecord(pipeline, used_prepared, is_indexed, index_offset);
+    MaybeSplitSubmission();
+}
+
+/// sanctuary: the GPU gets a guest submission's work only when it ends (one Vulkan submission
+/// per guest submission): until then it idles while the CPU records (~2 ms a frame in DW8XL's
+/// battles, GPU profile). With split_submit (experimental, on by default; dw8xl.ini, menu,
+/// SANCTUARY_SPLIT_SUBMIT) the work goes out every SplitSubmitDraws draws, so the GPU starts on
+/// the first part while the rest is recorded (52 -> 60 FPS in a heavy battle scene).
+void Rasterizer::MaybeSplitSubmission() {
+    constexpr u32 SplitSubmitDraws = 500;
+    if (!SanctuarySettings::Get().split_submit.load(std::memory_order_relaxed)) {
+        return;
+    }
+    const u64 tick = scheduler.CurrentTick();
+    if (tick != split_tick) {
+        split_tick = tick;
+        split_draws = 0;
+    }
+    if (++split_draws < SplitSubmitDraws) {
+        return;
+    }
+    scheduler.Flush();
+    split_tick = scheduler.CurrentTick();
+    split_draws = 0;
 }
 
 void Rasterizer::DiagPassBoundary(bool force) {
@@ -1511,6 +1545,11 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     pipeline->BindResources(set_writes, push_data);
+    // sanctuary: a geometry shader that streams out writes it as transform feedback.
+    std::optional<StreamOut::Binding> xfb;
+    if (StreamOut::Streams(instance, regs, pipeline->GetStages()[u32(Shader::SwStage::Geometry)])) {
+        xfb = stream_out->Prepare(regs, *pipeline->GetStages()[u32(Shader::SwStage::Geometry)]);
+    }
     // sanctuary: jitter geometry drawn with the scene depth, not full-screen passes (a shifted
     // full-screen quad leaves an edge column unwritten).
     draw_jitter = {};
@@ -1520,7 +1559,11 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         (regs.num_indices > 6 || regs.num_instances.NumInstances() > 1) && Dw8Jittered()) {
         draw_jitter = upscaler->Jitter();
     }
+    // sanctuary: a stream-out pass without a pixel shader (DW8XL's fire simulation) only writes
+    // its buffer: nothing of it is drawn.
+    stream_out_discard = xfb && !pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
     UpdateDynamicState(pipeline, is_indexed);
+    stream_out_discard = false;
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
 
@@ -1544,6 +1587,17 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }
         };
         cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, handle);
+        if (xfb) {
+            cmdbuf.bindTransformFeedbackBuffersEXT(0, xfb->buffer, xfb->offset, xfb->size);
+            if (xfb->resume) {
+                cmdbuf.beginTransformFeedbackEXT(0, xfb->counter, xfb->counter_offset);
+            } else {
+                cmdbuf.beginTransformFeedbackEXT(0, {}, {});
+            }
+            draw();
+            cmdbuf.endTransformFeedbackEXT(0, xfb->counter, xfb->counter_offset);
+            return;
+        }
         draw();
         if (square) [[unlikely]] {
             cmdbuf.bindPipeline(vk::PipelineBindPoint::eGraphics, square);
@@ -4487,7 +4541,8 @@ void Rasterizer::UpdatePrimitiveState(const bool is_indexed) const {
     const auto front_face = LiverpoolToVK::FrontFace(regs.polygon_control.front_face);
 
     dynamic_state.SetPrimitiveRestartEnabled(prim_restart);
-    dynamic_state.SetRasterizerDiscardEnabled(regs.clipper_control.dx_rasterization_kill);
+    dynamic_state.SetRasterizerDiscardEnabled(regs.clipper_control.dx_rasterization_kill ||
+                                              stream_out_discard);
     dynamic_state.SetCullMode(cull_mode);
     dynamic_state.SetFrontFace(front_face);
 }

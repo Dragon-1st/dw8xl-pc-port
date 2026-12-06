@@ -1529,6 +1529,11 @@ void Info::Serialize(Serialization::Archive& ar) const {
 
     info.Write(this, sizeof(InfoPersistent));
     info.Write(flattened_ud_buf);
+    // sanctuary: stream-out (vk_stream_out.h) needs the copy shader's stores after a cache load.
+    info.Write(gs_copy_data.xfb_stores);
+    info.Write(gs_copy_data.xfb_sharp_sgpr);
+    info.Write(gs_copy_data.xfb_sharp_offset);
+    info.Write(gs_copy_data.xfb_supported);
     srt_info.Serialize(ar);
 }
 
@@ -1537,6 +1542,10 @@ bool Info::Deserialize(Serialization::Archive& ar) {
 
     info.Read(this, sizeof(Shader::InfoPersistent));
     info.Read(flattened_ud_buf);
+    info.Read(gs_copy_data.xfb_stores);
+    info.Read(gs_copy_data.xfb_sharp_sgpr);
+    info.Read(gs_copy_data.xfb_sharp_offset);
+    info.Read(gs_copy_data.xfb_supported);
 
     return srt_info.Deserialize(ar);
 }

@@ -1,0 +1,29 @@
+// SPDX-License-Identifier: GPL-2.0-or-later
+// sanctuary: stream-out write offsets between Vulkan and the guest (vk_stream_out.cpp). Transform
+// feedback counts bytes, from where the buffer was bound; the PS4 command processor stores and
+// loads the "filled size" in dwords, from the start of the buffer.
+// mode 0: guest = (counter + bias) / 4  (IT_STRMOUT_BUFFER_UPDATE update_memory)
+// mode 1: counter = guest * 4           (source_select = SrcAddress)
+// mode 2: guest = bias / 4              (update_memory with nothing drawn since the offset was set)
+#version 450
+
+layout(local_size_x = 1) in;
+
+layout(std430, binding = 0) buffer Counters { uint counter[]; };
+layout(std430, binding = 1) buffer Guest { uint guest[]; };
+
+layout(push_constant) uniform Push {
+    uint counter_index;
+    uint guest_index;
+    uint mode;
+    uint bias;
+} push;
+
+void main() {
+    if (push.mode == 1) {
+        counter[push.counter_index] = guest[push.guest_index] << 2;
+    } else {
+        const uint written = push.mode == 0 ? counter[push.counter_index] : 0;
+        guest[push.guest_index] = (written + push.bias) >> 2;
+    }
+}

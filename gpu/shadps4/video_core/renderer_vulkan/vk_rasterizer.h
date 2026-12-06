@@ -7,6 +7,7 @@
 #include "common/shared_first_mutex.h"
 #include "video_core/buffer_cache/buffer_cache.h"
 #include "video_core/page_manager.h"
+#include "video_core/renderer_vulkan/vk_stream_out.h"
 #include "video_core/renderer_vulkan/vk_bind_helper.h"
 #include "video_core/renderer_vulkan/vk_camera_motion.h"
 #include "video_core/renderer_vulkan/vk_constant_ring.h"
@@ -124,6 +125,9 @@ public:
     /// Returns true when the task was handed to the recording thread (not run yet).
     bool RunInOrder(OrderedTask task, const void* data, u32 size,
                     u64 toggle = SanctuaryToggle::PipelinedTasks);
+    /// sanctuary: IT_STRMOUT_BUFFER_UPDATE (vk_stream_out.h); run it with RunInOrder.
+    void StreamOutUpdate(const AmdGpu::PM4CmdStrmoutBufferUpdate& packet);
+    bool StreamOutSupported() const;
     /// Stage A: the draw pipe position after the last handed-over packet, and whether the
     /// recording thread has run everything before a position.
     [[nodiscard]] u64 DrawPipeHead() const {
@@ -222,6 +226,7 @@ private:
     void DepthStencilCopy(bool is_depth, bool is_stencil);
     void EliminateFastClear();
 
+    void MaybeSplitSubmission();
     void UpdateDynamicState(const GraphicsPipeline* pipeline, bool is_indexed) const;
     void UpdateViewportScissorState(u64 vs_hash = 0, u64 ps_hash = 0) const;
     void UpdateDepthStencilState() const;
@@ -360,6 +365,10 @@ private:
     PipelineCache pipeline_cache;
     std::unique_ptr<DrawPreparation> draw_prep;
     std::unique_ptr<CameraMotion> camera_motion; // sanctuary: motion vectors (docs/upscaler.md)
+    std::unique_ptr<StreamOut> stream_out; // sanctuary: GS stream-out (vk_stream_out.h)
+    bool stream_out_discard = false;       ///< the draw being recorded only streams out
+    u64 split_tick = 0;  ///< MaybeSplitSubmission: the submission the draws are counted in
+    u32 split_draws = 0;
     std::unique_ptr<SceneTargets> scene_targets;
     bool scene_started = false;
     VideoCore::ImageId last_frame_color{}; ///< the last colour target drawn before this draw

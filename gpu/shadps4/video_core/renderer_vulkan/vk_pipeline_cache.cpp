@@ -38,6 +38,16 @@
 
 namespace Vulkan {
 
+// sanctuary: stream-out the runtime does as transform feedback: stream 0 only, into buffer 0 only
+// (DW8XL's fire particles), not with an on-chip GS, and only when the device has it.
+static bool StreamOutAsXfb(const Instance& instance, const AmdGpu::Regs& regs) {
+    return instance.IsTransformFeedbackSupported() && !regs.vgt_gs_mode.onchip &&
+           regs.vgt_strmout_config.raw == 1 && regs.vgt_strmout_buffer_config.stream_0_buf_en == 1 &&
+           regs.vgt_strmout_buffer_config.stream_1_buf_en == 0 &&
+           regs.vgt_strmout_buffer_config.stream_2_buf_en == 0 &&
+           regs.vgt_strmout_buffer_config.stream_3_buf_en == 0 && regs.reg_array[0xA2B5] != 0;
+}
+
 using Shader::HwStage;
 using Shader::Output;
 using Shader::SwStage;
@@ -204,6 +214,7 @@ const Shader::RuntimeInfo& PipelineCache::BuildRuntimeInfo(PipelineSelection& se
         const auto params_vc = AmdGpu::GetParams(regs.vs_program);
         info.hw.gs.vs_copy = params_vc.code;
         info.hw.gs.vs_copy_hash = params_vc.hash;
+        info.hw.gs.xfb_stride = StreamOutAsXfb(instance, regs) ? regs.reg_array[0xA2B5] * 4 : 0;
         DumpShader(info.hw.gs.vs_copy, info.hw.gs.vs_copy_hash, Shader::HwStage::Vertex, 0,
                    "copy.bin");
         break;
@@ -1176,8 +1187,13 @@ bool PipelineCache::RefreshGraphicsStages(PipelineSelection& sel) {
             LOG_WARNING(Render_Vulkan, "Geometry shader stage unsupported, skipping");
             return false;
         }
-        if (regs.vgt_gs_mode.onchip || regs.vgt_strmout_config.raw) {
-            LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
+        if (regs.vgt_gs_mode.onchip ||
+            (regs.vgt_strmout_config.raw && !StreamOutAsXfb(instance, regs))) {
+            // sanctuary: logged once: DW8XL skips ~10k of these draws a second (stream-out off).
+            static bool logged = false;
+            if (!std::exchange(logged, true)) {
+                LOG_WARNING(Render_Vulkan, "Geometry shader features unsupported, skipping");
+            }
             TraceSkippedGeometry(regs);
             return false;
         }
@@ -1277,6 +1293,13 @@ bool PipelineCache::RefreshComputeKey() {
             std::printf("Compute shader %#llx (%zu KB) skipped: above SANCTUARY_MAX_COMPUTE_SHADER_KB\n",
                         (unsigned long long)cs_params.hash, cs_params.code.size_bytes() / 1024);
         }
+        return false;
+    }
+    // sanctuary: DW8XL turns each fire emitter's stream-out filled size into the arguments of the
+    // indirect draw that renders its particles (~100 one-thread dispatches a frame, ~0.7 ms of GPU
+    // time in barriers). Without stream-out (vk_stream_out.h) the particles are never simulated
+    // and the result is always no vertices: the dispatch is skipped (the arguments stay 0).
+    if (cs_params.hash == 0xc998b695a26b90a0ull && !instance.IsTransformFeedbackSupported()) {
         return false;
     }
     std::tie(sel.infos[0], sel.modules[0], sel.fetch_shader, compute_key.value) =
