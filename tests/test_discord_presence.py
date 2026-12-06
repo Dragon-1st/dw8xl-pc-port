@@ -249,9 +249,12 @@ class GameProcessPresence(unittest.TestCase):
         self.process.wait.return_value = 17
         self.presence = mock.Mock()
         self.factory = self.enterContext(mock.patch.object(dp, 'Presence', return_value=self.presence))
+        # clear=True leaves no home folder: run.py calls Path.home() for the add-on folders, and on
+        # Windows that raises without USERPROFILE (POSIX falls back to the password database).
         self.enterContext(mock.patch.dict(os.environ, {
             'SANCTUARY_GAME_DIR': str(game), 'SANCTUARY_DATA_DIR': str(folder),
             'SANCTUARY_CONFIG': str(folder / 'dw8xl.ini'), 'SANCTUARY_DISCORD': '1',
+            'HOME': str(folder), 'USERPROFILE': str(folder),
         }, clear=True))
         self.enterContext(mock.patch.object(run, 'PORT', folder))
         self.enterContext(mock.patch.object(run, 'find_executable', return_value=probe))

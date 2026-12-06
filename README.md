@@ -63,7 +63,9 @@ The launcher's interface is in Chinese; the labels are given below with a transl
 
 1. Run `DW8XL.exe` (the launcher).
 2. **游戏** (Game) tab: select your decrypted game folder, or use **解包本体 PKG…** (unpack base game PKG) with a fake PKG
-   made from your own console.
+   made from your own console. **DLC 文件夹** (DLC folder) is optional: choose the `addcont` folder or the
+   `<TITLE_ID>` folder inside it (e.g. `CUSA00159`), and the line below shows how many DLC it found. The DLC must
+   already be unpacked — PKG files are encrypted — and each one is a subfolder named with its 16-character label.
 3. If the release has no runtime (`Runtime\bin` is empty), open **编译运行时** (Build runtime) and click
    **编译并安装运行时** (build and install). The launcher downloads a portable MSYS2 toolchain (~1.5 GB, kept in
    `UserData\toolchain`, nothing is installed system-wide) and compiles the bundled source.
@@ -101,6 +103,15 @@ Settings are stored in `UserData\dw8xl.ini`; the in-game menu edits the same fil
 
 DLSS needs NVIDIA's runtime DLL, which is not part of this repository; release builds include it
 when it was available at packaging time. Technical details: [docs/UPSCALER.md](docs/UPSCALER.md).
+
+### Performance and experimental options
+
+| Option | Default | Description |
+| --- | --- | --- |
+| `split_submit` | on | Recorded work goes to the GPU every 500 draws, so it starts on the first part of a frame while the CPU records the rest. Set `split_submit=0` in `UserData\dw8xl.ini` (or turn off *Split GPU submissions (experimental)* in the in-game menu, or set `SANCTUARY_SPLIT_SUBMIT=0`) if a scene flickers or shows corrupted triangles. |
+| `SANCTUARY_STREAMOUT=1` | off | Experimental: runs the geometry shader stream-out (the fire particles) as Vulkan transform feedback instead of skipping those draws. Costs about 10 FPS. Environment variable only. |
+| `glyph_style` | auto | Button icons in the game: `auto` shows Xbox icons while an Xbox-style controller is connected, `xbox` always, `playstation` never (launcher: *Controller* page). The icons follow the controller's button map. HK release (CUSA00159) only. |
+| `SANCTUARY_DUMP_TEXTURES=1` | off | Writes every texture the game uploads to `UserData\user\texture_dump` as DDS, named by a hash of its contents. A DDS of the same size and format put in `UserData\user\textures` under that name replaces the texture. Environment variable only. |
 
 ## Building from source
 

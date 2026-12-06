@@ -232,8 +232,6 @@ public:
 
     /// Reuploads image contents.
     void RefreshImage(Image& image);
-    /// SanctuaryPort: SANCTUARY_GLYPH_ATLAS cells over the texture they belong to.
-    void PatchGlyphs(Image& image);
 
     /// Retrieves the sampler that matches the provided S# descriptor.
     /// extra_lod_bias: sanctuary, added to the S#'s bias (reduced scene rendering).

@@ -1,6 +1,7 @@
 """The connected gamepad's style, from the line `dw8xl-runtime --gamepad` prints.
 
-run.py uses it for SANCTUARY_GLYPH_STYLE=auto: an Xbox-style gamepad gets the Xbox button icons.
+run.py uses it for dw8xl.ini glyph_style (SANCTUARY_GLYPH_STYLE) = auto: an Xbox-style gamepad gets the
+Xbox button icons (scripts/button_icons.py).
 """
 POSITIONS = {'a': 'south', 'b': 'east', 'x': 'west', 'y': 'north'}  # SDL names are positions
 STYLES = ('xbox', 'nintendo', 'keyboard')  # chosen styles; anything else is the game's own

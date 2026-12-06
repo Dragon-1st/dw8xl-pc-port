@@ -102,6 +102,18 @@ if __name__ == '__main__':
     unittest.main()
 
 
+def symlinks_supported():
+    """Whether this account may make symbolic links: Windows needs Developer Mode or elevation
+    (SeCreateSymbolicLinkPrivilege), otherwise os.symlink fails with WinError 1314."""
+    with tempfile.TemporaryDirectory() as tmp:
+        try:
+            Path(tmp, 'link').symlink_to(Path(tmp), target_is_directory=True)
+        except (OSError, NotImplementedError):
+            return False
+    return True
+
+
+@unittest.skipUnless(symlinks_supported(), 'symbolic links need Developer Mode on Windows')
 class LeftoverViewTests(unittest.TestCase):
     """GitHub #22: views of earlier starts that were stopped from outside are removed at the next
     start, without following their links into the dumps."""

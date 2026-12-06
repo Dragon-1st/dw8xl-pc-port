@@ -70,13 +70,16 @@ BUILD_DIR = DATA / 'build' / 'source'
 SOURCE_ZIP = APP / 'Source' / 'dw8xl-source.zip'
 NO_WINDOW = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
 
-DEFAULTS = {'game_dir': '', 'update_dir': '', 'use_update': False, 'gamma': 1.0, 'vsync': False,
+DEFAULTS = {'game_dir': '', 'update_dir': '', 'addcont_dir': '', 'use_update': False, 'gamma': 1.0, 'vsync': False,
             'keys': dict(game_profiles.DW8XL_KEYS), 'pad': {}, 'perf_stats': False, 'diagnostics': False, 'shared_memory': True,
             'mirror': '', 'language': 'auto'}
 INI_DEFAULTS = {'display_mode': 'windowed', 'anisotropy': '16', 'fxaa': '0', 'rcas': '0',
                 'rcas_strength': '75', 'show_fps': '0', 'vibration': '100', 'mouse_lock': '0',
                 'temporal_aa': 'off', 'frame_generation': '0', 'object_motion': '1',
-                'render_resolution': 'native', 'camera_distance': '100', 'output_res': '1920x1080'}
+                'render_resolution': 'native', 'camera_distance': '100', 'output_res': '1920x1080',
+                'glyph_style': 'auto'}
+# dw8xl.ini glyph_style: the button icons in the game (run.py, scripts/button_icons.py).
+GLYPH_STYLES = [('auto', tr('自动（按连接的手柄）')), ('xbox', 'Xbox'), ('playstation', 'PlayStation')]
 TEMPORAL_AA = [('off', tr('关')), ('fsr3', 'FSR 3'), ('dlss', tr('DLSS（NVIDIA RTX）'))]
 MIRRORS = [('', tr('官方源')), ('tuna', tr('清华 TUNA 镜像')), ('ustc', tr('中科大 USTC 镜像'))]   # scripts/toolchain.py
 DISPLAY_MODES = [('windowed', tr('窗口')), ('borderless', tr('无边框全屏')), ('fullscreen', tr('独占全屏'))]
@@ -223,6 +226,51 @@ def update_info(folder, game_dir):
     return True, tr('已识别：{title_id} 更新补丁 v{version}').format(title_id=title_id, version=version.lstrip('0'))
 
 
+def game_title_id(game_dir):
+    """The game's TITLE_ID from its param.sfo; the tested one when there is no usable game folder."""
+    if game_dir:
+        title_id = game_profiles.title_id(Path(game_dir))
+        if title_id:
+            return title_id
+    return TITLE_IDS[0]
+
+
+def addcont_dirs(folder):
+    """The add-on folders in a folder: the runtime lists only subfolders named with a 16-character
+    label (src/runtime_content.c), which is how the PS4 installs them."""
+    try:
+        return sorted((p for p in Path(folder).iterdir() if p.is_dir() and len(p.name) == 16),
+                      key=lambda p: p.name)
+    except OSError:
+        return []
+
+
+def addcont_location(folder, game_dir=''):
+    """The folder that holds the add-on folders, or None when there is none: the chosen folder
+    itself, or the <TITLE_ID> folder under it when the player chose the addcont folder above it."""
+    folder = Path(folder)
+    if addcont_dirs(folder):
+        return folder
+    try:
+        children = [p for p in folder.iterdir() if p.is_dir()]
+    except OSError:
+        return None
+    # The game's own title id first, then the tested one, then any other title id folder.
+    game_id = game_title_id(game_dir)
+    title_ids = [game_id] + [t for t in TITLE_IDS if t != game_id]
+    for candidate in [folder / t for t in title_ids] + sorted(children, key=lambda p: p.name):
+        if candidate.is_dir() and addcont_dirs(candidate):
+            return candidate
+    return None
+
+
+def addcont_info(folder, game_dir):
+    """(the folder the runtime gets, its add-on folders) for a chosen DLC folder; (None, []) if
+    neither it nor its <TITLE_ID> subfolder holds any."""
+    where = addcont_location(folder, game_dir)
+    return where, addcont_dirs(where) if where else []
+
+
 def find_runtime_exe():
     for path in (RUNTIME / 'bin' / 'dw8xl-runtime.exe', RUNTIME / 'out' / 'dw8xl-runtime.exe'):
         if path.is_file():
@@ -243,11 +291,64 @@ def open_path(path):
     os.startfile(path) if os.name == 'nt' else subprocess.Popen(['xdg-open', str(path)])
 
 
+def symbol_font(root):
+    """A font that draws ✕ ○ □ △ at the body size (Windows: Segoe UI Symbol); '' for the default."""
+    import tkinter.font as tkfont
+    try:
+        families = set(tkfont.families(root))
+        size = tkfont.nametofont('TkDefaultFont').actual('size')
+    except tk.TclError:
+        return ''
+    for name in ('Segoe UI Symbol', 'Segoe UI', 'Arial Unicode MS', 'DejaVu Sans'):
+        if name in families:
+            return (name, size)
+    return ''
+
+
+class Tooltip:
+    """A hover hint: <Enter> shows a borderless Toplevel under the widget, <Leave> hides it.
+
+    The checkboxes keep a short label; the explanation of what they do lives in the tooltip.
+    """
+
+    def __init__(self, widget, text, wraplength=420):
+        self.widget = widget
+        self.text = text
+        self.wraplength = wraplength
+        self.tip = None
+        widget.bind('<Enter>', self.show, add='+')
+        widget.bind('<Leave>', self.hide, add='+')
+        widget.bind('<ButtonPress>', self.hide, add='+')
+        widget.bind('<Destroy>', self.hide, add='+')
+
+    def show(self, _event=None):
+        if self.tip or not self.text:
+            return
+        self.tip = tk.Toplevel(self.widget)
+        self.tip.wm_overrideredirect(True)
+        try:
+            self.tip.attributes('-topmost', True)
+        except tk.TclError:
+            pass
+        tk.Label(self.tip, text=self.text, justify='left', background='#ffffe1', foreground='#000000',
+                 relief='solid', borderwidth=1, wraplength=self.wraplength, padx=6, pady=3).pack()
+        x = self.widget.winfo_rootx() + 16
+        y = self.widget.winfo_rooty() + self.widget.winfo_height() + 4
+        self.tip.geometry(f'+{x}+{y}')
+
+    def hide(self, _event=None):
+        if self.tip:
+            try:
+                self.tip.destroy()
+            except tk.TclError:
+                pass
+            self.tip = None
+
+
 class Launcher(tk.Tk):
     def __init__(self):
         super().__init__()
         self.title(f'{TITLE} — Dynasty Warriors 8: Xtreme Legends')
-        self.resizable(False, False)
         for icon in (RUNTIME / 'launcher' / 'dw8xl.ico', APP / 'dw8xl.ico'):
             if icon.is_file():
                 try:
@@ -264,6 +365,7 @@ class Launcher(tk.Tk):
         self.v = {
             'game_dir': tk.StringVar(value=self.cfg['game_dir']),
             'update_dir': tk.StringVar(value=self.cfg['update_dir']),
+            'addcont_dir': tk.StringVar(value=self.cfg['addcont_dir']),
             'use_update': tk.BooleanVar(value=bool(self.cfg['use_update'])),
             'display': tk.StringVar(value=dict(DISPLAY_MODES).get(ini['display_mode'], tr('窗口'))),
             'vsync': tk.BooleanVar(value=bool(self.cfg['vsync'])),
@@ -278,6 +380,7 @@ class Launcher(tk.Tk):
             'rcas_strength': tk.IntVar(value=int(ini['rcas_strength'] or 75)),
             'vibration': tk.IntVar(value=int(ini['vibration'] or 100)),
             'mouse_lock': tk.BooleanVar(value=ini['mouse_lock'] == '1'),
+            'glyph_style': tk.StringVar(value=dict(GLYPH_STYLES).get(ini['glyph_style'], GLYPH_STYLES[0][1])),
             # A size the list has not got (set by hand) is shown as it is and kept.
             'aspect': tk.StringVar(value=dict(ASPECTS).get(ini['render_resolution'], ini['render_resolution'])),
             'output_res': tk.StringVar(value=dict(OUTPUT_RESOLUTIONS).get(ini['output_res'], ini['output_res'])),
@@ -289,6 +392,7 @@ class Launcher(tk.Tk):
             'mirror': tk.StringVar(value=dict(MIRRORS).get(self.cfg['mirror'], MIRRORS[0][1])),
             'language': tk.StringVar(value=dict(LANGUAGES).get(self.cfg['language'], LANGUAGES[0][1])),
             'status': tk.StringVar(), 'game_status': tk.StringVar(), 'update_status': tk.StringVar(),
+            'addcont_status': tk.StringVar(),
             'task': tk.StringVar(value=tr('就绪')),
         }
         self.key_vars = {b: tk.StringVar(value=self.cfg['keys'].get(b, '')) for b, _ in KEY_ROWS}
@@ -303,73 +407,138 @@ class Launcher(tk.Tk):
         for key in ('update_dir', 'use_update', 'game_dir'):
             self.v[key].trace_add('write', lambda *_: self.check_update())
         self.check_update()
+        for key in ('addcont_dir', 'game_dir'):
+            self.v[key].trace_add('write', lambda *_: self.check_addcont())
+        self.check_addcont()
         self.refresh_build_status()
         self.after(100, self.pump)
 
     # ---------------------------------------------------------------- layout
     def build_ui(self):
-        root = ttk.Frame(self, padding=10)
+        self.symbol_font = symbol_font(self)
+        self.wrap_labels = []                # notes whose wraplength follows the window width
+        root = ttk.Frame(self, padding=8)
         root.grid(sticky='nsew')
+        # Language: top right, above the tabs (the choice applies after a restart).
+        top = ttk.Frame(root)
+        top.grid(row=0, column=0, columnspan=3, sticky='ew', pady=(0, 4))
+        self.language_box = ttk.Combobox(top, textvariable=self.v['language'], state='readonly', width=14,
+                                         values=[n for _, n in LANGUAGES])
+        self.language_box.pack(side='right')
+        ttk.Label(top, text='语言 / Language', foreground='#555').pack(side='right', padx=(0, 6))
+        self.language_box.bind('<<ComboboxSelected>>',
+                               lambda _e: messagebox.showinfo(TITLE, tr('语言更改将在重新启动启动器后生效。')))
         self.tabs = ttk.Notebook(root)
-        self.tabs.grid(row=0, column=0, columnspan=3, sticky='nsew')
+        self.tabs.grid(row=1, column=0, columnspan=3, sticky='nsew')
         self.page_game(self.add_tab(tr('游戏')))
         self.page_display(self.add_tab(tr('显示与画质')))
         self.page_keys(self.add_tab(tr('键盘键位')))
         self.page_pad(self.add_tab(tr('手柄')))
         self.page_build(self.add_tab(tr('编译运行时')))
         self.page_advanced(self.add_tab(tr('高级')))
-        ttk.Label(root, textvariable=self.v['task'], foreground='#555').grid(row=1, column=0, sticky='w', pady=(8, 0))
-        ttk.Button(root, text=tr('保存设置'), command=self.save).grid(row=1, column=1, sticky='e', pady=(8, 0), padx=6)
+        ttk.Label(root, textvariable=self.v['task'], foreground='#555').grid(row=2, column=0, sticky='w', pady=(6, 0))
+        ttk.Button(root, text=tr('保存设置'), command=self.save).grid(row=2, column=1, sticky='e', pady=(6, 0), padx=6)
         self.play_button = ttk.Button(root, text=tr('▶ 开始游戏'), command=self.play)
-        self.play_button.grid(row=1, column=2, sticky='e', pady=(8, 0))
+        self.play_button.grid(row=2, column=2, sticky='e', pady=(6, 0))
         root.columnconfigure(0, weight=1)
+        root.rowconfigure(1, weight=1)
+        # The height follows the content and the user; a width floor keeps every page readable.
+        self.minsize(780, 560)
+        self.bind('<Configure>', self.rewrap)
+
+    def rewrap(self, event=None):
+        """Notes wrap at the window width, so a narrower window (or a larger DPI) cuts nothing."""
+        if event is not None and event.widget is not self:
+            return                           # a child's <Configure> also reaches the toplevel's bindtag
+        width = max(320, self.winfo_width() - 92)
+        if width == getattr(self, 'wrap_width', None):
+            return
+        self.wrap_width = width
+        for label in self.wrap_labels:
+            label.config(wraplength=width)
+
+    def tip(self, widget, text):
+        """A hover hint on a widget: the label stays short, the explanation lives in the tooltip."""
+        Tooltip(widget, text)
+
+    def symbol_label(self, parent, text):
+        """A row label whose leading ✕ ○ □ △ is drawn in the symbol font, the text in the body font
+        (one font for both would leave the Chinese to an unpredictable fallback)."""
+        if self.symbol_font and text[:1] in '✕○□△':
+            frame = ttk.Frame(parent)
+            ttk.Label(frame, text=text[0], font=self.symbol_font).pack(side='left')
+            ttk.Label(frame, text=text[1:]).pack(side='left')
+            return frame
+        return ttk.Label(parent, text=text)
 
     def add_tab(self, name):
-        frame = ttk.Frame(self.tabs, padding=12)
+        frame = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(frame, text=name)
         return frame
 
     @staticmethod
-    def row(parent, row, label, widget, width=18):
-        ttk.Label(parent, text=label, width=width).grid(row=row, column=0, sticky='w', pady=3)
+    def row(parent, row, label, widget):
+        """A labelled control row: the label column takes the widest label of the page (no width
+        limit, so the longer English labels are not cut off)."""
+        ttk.Label(parent, text=label).grid(row=row, column=0, sticky='w', pady=3, padx=(0, 12))
         widget.grid(row=row, column=1, sticky='w', pady=3)
 
     def note(self, parent, row, text):
-        ttk.Label(parent, text=text, foreground='#666', justify='left', wraplength=560).grid(
-            row=row, column=0, columnspan=4, sticky='w', pady=(8, 0))
+        label = ttk.Label(parent, text=text, foreground='#666', justify='left', wraplength=600)
+        label.grid(row=row, column=0, columnspan=4, sticky='w', pady=(8, 0))
+        self.wrap_labels.append(label)
+        return label
 
     def page_game(self, page):
-        box = ttk.LabelFrame(page, text=tr('游戏目录（已解包的游戏，含 eboot.bin）'), padding=8)
+        box = ttk.LabelFrame(page, text=tr('游戏目录（已解包的游戏，含 eboot.bin）'), padding=6)
         box.grid(row=0, column=0, sticky='ew')
         ttk.Entry(box, textvariable=self.v['game_dir'], width=62).grid(row=0, column=0)
         ttk.Button(box, text=tr('浏览…'), command=lambda: self.pick_dir('game_dir', self.check_game)).grid(row=0, column=1, padx=4)
         ttk.Label(box, textvariable=self.v['game_status'], foreground='#555').grid(row=1, column=0, columnspan=2, sticky='w')
-        upd = ttk.LabelFrame(page, text=tr('更新补丁目录（可选）'), padding=8)
-        upd.grid(row=1, column=0, sticky='ew', pady=(8, 0))
+        upd = ttk.LabelFrame(page, text=tr('更新补丁目录（可选）'), padding=6)
+        upd.grid(row=1, column=0, sticky='ew', pady=(6, 0))
         ttk.Entry(upd, textvariable=self.v['update_dir'], width=62).grid(row=0, column=0)
         ttk.Button(upd, text=tr('浏览…'), command=lambda: self.pick_dir('update_dir')).grid(row=0, column=1, padx=4)
         self.update_label = ttk.Label(upd, textvariable=self.v['update_status'], foreground='#555',
-                                      justify='left', wraplength=540)
+                                      justify='left', wraplength=600)
         self.update_label.grid(row=1, column=0, columnspan=2, sticky='w')
+        self.wrap_labels.append(self.update_label)
         ttk.Checkbutton(upd, variable=self.v['use_update'], text=tr('启动时叠加更新补丁（不勾选则只运行本体）')).grid(
             row=2, column=0, columnspan=2, sticky='w')
-        pkg = ttk.LabelFrame(page, text=tr('准备游戏：从自己的 PKG 解包'), padding=8)
-        pkg.grid(row=2, column=0, sticky='ew', pady=(8, 0))
+        dlc = ttk.LabelFrame(page, text=tr('DLC 文件夹（可选）'), padding=6)
+        dlc.grid(row=2, column=0, sticky='ew', pady=(6, 0))
+        dlc_entry = ttk.Entry(dlc, textvariable=self.v['addcont_dir'], width=62)
+        dlc_entry.grid(row=0, column=0)
+        dlc_browse = ttk.Button(dlc, text=tr('浏览…'), command=lambda: self.pick_dir('addcont_dir', self.check_addcont))
+        dlc_browse.grid(row=0, column=1, padx=4)
+        for widget in (dlc_entry, dlc_browse):
+            self.tip(widget, tr('DLC 必须是已经解包的文件夹（加密的 PKG 不能直接用）。'))
+        self.dlc_label = ttk.Label(dlc, textvariable=self.v['addcont_status'], foreground='#555',
+                                   justify='left', wraplength=600)
+        self.dlc_label.grid(row=1, column=0, columnspan=2, sticky='w')
+        self.wrap_labels.append(self.dlc_label)
+        # The PKG unpacking is a first-time step: collapsed to one line unless it is needed.
+        self.pkg_open = not self.v['game_dir'].get().strip()
+        self.pkg_toggle = ttk.Button(page, command=self.toggle_pkg)
+        self.pkg_toggle.grid(row=3, column=0, sticky='w', pady=(8, 3))
+        self.pkg_box = pkg = ttk.Frame(page)
+        pkg.grid(row=4, column=0, sticky='ew')
         pkg_buttons = ttk.Frame(pkg)
         pkg_buttons.grid(row=0, column=0, sticky='w')
         ttk.Button(pkg_buttons, text=tr('解包本体 PKG…'), command=lambda: self.unpack_pkg('game_dir')).pack(side='left')
         ttk.Button(pkg_buttons, text=tr('解包更新补丁 PKG…'), command=lambda: self.unpack_pkg('update_dir')).pack(side='left', padx=6)
         self.pkg_bar = ttk.Progressbar(pkg, length=560, mode='determinate')
-        self.pkg_bar.grid(row=1, column=0, sticky='ew', pady=(6, 0))
+        self.pkg_bar.grid(row=1, column=0, sticky='ew', pady=(4, 0))
         self.note(pkg, 2, tr('只支持从你自己的主机导出的 fake PKG（fPKG）；零售加密 PKG 需要主机密钥，不支持。'
                              '本项目不提供任何游戏文件。解包可中断，再次运行会继续。'))
+        self.show_pkg(self.pkg_open)
         buttons = ttk.Frame(page)
-        buttons.grid(row=3, column=0, sticky='w', pady=(10, 0))
+        buttons.grid(row=5, column=0, sticky='w', pady=(8, 0))
         ttk.Button(buttons, text=tr('打开存档文件夹'), command=self.open_saves).pack(side='left')
         ttk.Button(buttons, text=tr('查看日志'), command=self.open_log).pack(side='left', padx=6)
 
     def page_display(self, page):
-        self.row(page, 0, tr('显示模式'), ttk.Combobox(page, textvariable=self.v['display'], state='readonly', width=20,
+        self.row(page, 0, tr('显示模式'), ttk.Combobox(page, textvariable=self.v['display'], state='readonly', width=22,
                                                values=[n for _, n in DISPLAY_MODES]))
         self.row(page, 1, tr('垂直同步'), ttk.Checkbutton(page, variable=self.v['vsync'], text=tr('防止画面撕裂（略增输入延迟）')))
         self.row(page, 2, tr('帧率显示'), ttk.Checkbutton(page, variable=self.v['show_fps'], text=tr('在画面角落显示 FPS')))
@@ -386,30 +555,38 @@ class Launcher(tk.Tk):
                                                  width=6, values=ANISOTROPY))
         aa = ttk.Frame(page)
         ttk.Label(aa, text=tr('时间抗锯齿')).pack(side='left')
-        ttk.Combobox(aa, textvariable=self.v['temporal_aa'], state='readonly', width=16,
+        ttk.Combobox(aa, textvariable=self.v['temporal_aa'], state='readonly', width=18,
                      values=[n for _, n in TEMPORAL_AA]).pack(side='left', padx=(4, 0))
-        ttk.Checkbutton(aa, variable=self.v['fxaa'], text=tr('FXAA（配合 FSR 3 / DLSS 可再平滑光效边缘，略微变软）')).pack(side='left', padx=12)
+        fxaa = ttk.Checkbutton(aa, variable=self.v['fxaa'], text=tr('FXAA'))
+        fxaa.pack(side='left', padx=12)
+        self.tip(fxaa, tr('配合 FSR 3 / DLSS 可再平滑光效边缘，略微变软。'))
         self.row(page, 5, tr('抗锯齿'), aa)
         sharpen = ttk.Frame(page)
-        ttk.Checkbutton(sharpen, variable=self.v['rcas'], text=tr('FSR RCAS 锐化，强度')).pack(side='left')
+        rcas = ttk.Checkbutton(sharpen, variable=self.v['rcas'], text=tr('FSR RCAS 锐化'))
+        rcas.pack(side='left')
+        self.tip(rcas, tr('强度 0–100：数值越大，边缘越锐利，也越容易出现白边。'))
         ttk.Scale(sharpen, from_=0, to=100, variable=self.v['rcas_strength'], length=160).pack(side='left', padx=6)
         self.row(page, 6, tr('锐化'), sharpen)
-        self.row(page, 7, tr('帧生成'), ttk.Checkbutton(
-            page, variable=self.v['frame_gen'],
-            text=tr('FSR 3 帧生成（实验性）：在两帧之间插入一帧，需要开启时间抗锯齿、120Hz 以上显示器，并使用全屏或无边框全屏')))
-        self.row(page, 8, tr('人物运动矢量'), ttk.Checkbutton(
-            page, variable=self.v['object_motion'],
-            text=tr('告诉 FSR 3 / DLSS 每个人物怎么移动（减少人群中的闪烁和拖影）；画面异常时可关闭')))
-        self.row(page, 9, tr('画面比例'), ttk.Combobox(page, textvariable=self.v['aspect'], state='readonly', width=24,
-                                               values=[n for _, n in ASPECTS]))
-        self.row(page, 10, tr('渲染分辨率'), ttk.Combobox(page, textvariable=self.v['output_res'], state='readonly',
-                                                  width=24, values=[n for _, n in OUTPUT_RESOLUTIONS]))
-        self.row(page, 11, tr('镜头距离'), ttk.Combobox(page, textvariable=self.v['camera_distance'], state='readonly',
-                                                width=8, values=[n for _, n in CAMERA_DISTANCES]))
-        self.note(page, 12, tr('超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。'
-                               '渲染分辨率：3D 场景按 2560×1440 或 3840×2160 绘制（实验性，只用于 16:9，'
-                               '对显卡要求高，界面仍按 1080p 绘制后放大）；选了超宽画面时按 1920×1080。'
-                               '镜头距离：战斗中镜头离人物的远近。以上都在下次启动游戏时生效。'))
+        frame_gen = ttk.Checkbutton(page, variable=self.v['frame_gen'], text=tr('FSR 3 帧生成（实验性）'))
+        self.tip(frame_gen, tr('在两帧之间插入一帧，需要开启时间抗锯齿、120Hz 以上显示器，并使用全屏或无边框全屏。'))
+        self.row(page, 7, tr('帧生成'), frame_gen)
+        motion = ttk.Checkbutton(page, variable=self.v['object_motion'], text=tr('人物运动矢量'))
+        self.tip(motion, tr('告诉 FSR 3 / DLSS 每个人物怎么移动（减少人群中的闪烁和拖影）；画面异常时可关闭'))
+        self.row(page, 8, tr('运动矢量'), motion)
+        aspect = ttk.Combobox(page, textvariable=self.v['aspect'], state='readonly', width=27,
+                              values=[n for _, n in ASPECTS])
+        self.tip(aspect, tr('超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。'))
+        self.row(page, 9, tr('画面比例'), aspect)
+        output_res = ttk.Combobox(page, textvariable=self.v['output_res'], state='readonly',
+                                  width=24, values=[n for _, n in OUTPUT_RESOLUTIONS])
+        self.tip(output_res, tr('3D 场景按 2560×1440 或 3840×2160 绘制（实验性，只用于 16:9，对显卡要求高，'
+                                '界面仍按 1080p 绘制后放大）；选了超宽画面时按 1920×1080。'))
+        self.row(page, 10, tr('渲染分辨率'), output_res)
+        camera = ttk.Combobox(page, textvariable=self.v['camera_distance'], state='readonly',
+                              width=8, values=[n for _, n in CAMERA_DISTANCES])
+        self.tip(camera, tr('战斗中镜头离人物的远近。'))
+        self.row(page, 11, tr('镜头距离'), camera)
+        self.note(page, 12, tr('以上设置都在下次启动游戏时生效；把鼠标停在选项上会显示详细说明。'))
         self.note(page, 13, tr('游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
                               'Alt+F4 直接退出。'))
 
@@ -420,8 +597,8 @@ class Launcher(tk.Tk):
         half = (len(KEY_ROWS) + 1) // 2
         for i, (button, label) in enumerate(KEY_ROWS):
             col, r = (0, i) if i < half else (3, i - half)
-            ttk.Label(grid, text=label, width=20).grid(row=r, column=col, sticky='w', pady=1)
-            b = ttk.Button(grid, textvariable=self.key_vars[button], width=16,
+            self.symbol_label(grid, label).grid(row=r, column=col, sticky='w', pady=1)
+            b = ttk.Button(grid, textvariable=self.key_vars[button], width=18,
                            command=lambda btn=button: self.start_capture(btn, False))
             b.grid(row=r, column=col + 1, sticky='w', pady=1, padx=(0, 16))
             b.bind('<Control-Button-1>', lambda _e, btn=button: self.start_capture(btn, True) or 'break')
@@ -444,9 +621,11 @@ class Launcher(tk.Tk):
         ttk.Button(presets, text=tr('PS4 港版原样（B=○ 确认 / A=✕ 返回）'), command=lambda: self.pad_preset('ps')).pack(side='left', padx=6)
         names = [n for _, n in PAD_BUTTONS]
         for i, (button, label) in enumerate(PAD_ROWS):
-            ttk.Label(page, text=label, width=18).grid(row=1 + i, column=0, sticky='w', pady=2)
-            ttk.Combobox(page, textvariable=self.pad_vars[button], values=names, state='readonly', width=18).grid(
+            self.symbol_label(page, label).grid(row=1 + i, column=0, sticky='w', pady=2, padx=(0, 12))
+            ttk.Combobox(page, textvariable=self.pad_vars[button], values=names, state='readonly', width=22).grid(
                 row=1 + i, column=1, sticky='w', pady=2)
+        self.row(page, 11, tr('按键图标'), ttk.Combobox(page, textvariable=self.v['glyph_style'], state='readonly',
+                                                     width=36, values=[n for _, n in GLYPH_STYLES]))
         self.row(page, 12, tr('震动强度'), ttk.Scale(page, from_=0, to=100, variable=self.v['vibration'], length=220))
         self.row(page, 13, tr('鼠标'), ttk.Checkbutton(page, variable=self.v['mouse_lock'], text=tr('把鼠标锁在游戏窗口内')))
         self.note(page, 14, tr('摇杆、十字键以及模拟扳机 LT/RT（= L2 呼唤战马 / R2 地图）保持原位。'))
@@ -459,7 +638,7 @@ class Launcher(tk.Tk):
         self.build_button.pack(side='left')
         ttk.Button(buttons, text=tr('删除工具链（释放空间）'), command=self.remove_toolchain).pack(side='left', padx=6)
         ttk.Label(buttons, text=tr('下载源')).pack(side='left', padx=(18, 4))
-        ttk.Combobox(buttons, textvariable=self.v['mirror'], state='readonly', width=16,
+        ttk.Combobox(buttons, textvariable=self.v['mirror'], state='readonly', width=21,
                      values=[n for _, n in MIRRORS]).pack(side='left')
         self.build_bar = ttk.Progressbar(page, length=600, mode='indeterminate')
         self.build_bar.grid(row=2, column=0, columnspan=3, sticky='ew')
@@ -470,30 +649,42 @@ class Launcher(tk.Tk):
                               '在中国大陆下载很慢时，可把「下载源」改为清华或中科大镜像。'))
 
     def page_advanced(self, page):
-        self.row(page, 0, tr('性能统计'), ttk.Checkbutton(page, variable=self.v['perf_stats'],
-                                                  text=tr('每 10 秒把帧率、帧时间和 GPU 耗时写入日志')), width=14)
-        self.row(page, 1, tr('诊断模式'), ttk.Checkbutton(page, variable=self.v['diagnostics'],
-                                                  text=tr('F11 抓帧到 UserData\\user\\captures，并转储渲染目标（很慢）')), width=14)
-        self.row(page, 2, tr('共享内存'), ttk.Checkbutton(page, variable=self.v['shared_memory'],
-                                                  text=tr('CPU 与 GPU 共用特效粒子内存（实验性；解决火计等特效掉帧，画面异常时可关闭）')), width=14)
-        language = ttk.Combobox(page, textvariable=self.v['language'], state='readonly', width=14,
-                                values=[n for _, n in LANGUAGES])
-        language.bind('<<ComboboxSelected>>',
-                      lambda _e: messagebox.showinfo(TITLE, tr('语言更改将在重新启动启动器后生效。')))
-        self.row(page, 3, '语言 / Language', language, width=14)
+        perf = ttk.Checkbutton(page, variable=self.v['perf_stats'], text=tr('每 10 秒写入日志'))
+        self.tip(perf, tr('每 10 秒把帧率、帧时间和 GPU 耗时写入日志'))
+        self.row(page, 0, tr('性能统计'), perf)
+        diag = ttk.Checkbutton(page, variable=self.v['diagnostics'], text=tr('F11 抓帧（很慢）'))
+        self.tip(diag, tr(r'F11 抓帧到 UserData\user\captures，并转储渲染目标（很慢）'))
+        self.row(page, 1, tr('诊断模式'), diag)
+        shared = ttk.Checkbutton(page, variable=self.v['shared_memory'], text=tr('CPU 与 GPU 共用（实验性）'))
+        self.tip(shared, tr('CPU 与 GPU 共用特效粒子内存（实验性；解决火计等特效掉帧，画面异常时可关闭）'))
+        self.row(page, 2, tr('共享内存'), shared)
         links = ttk.Frame(page)
-        links.grid(row=4, column=0, columnspan=2, sticky='w', pady=8)
+        links.grid(row=3, column=0, columnspan=2, sticky='w', pady=(10, 0))
         ttk.Button(links, text=tr('打开数据文件夹'), command=lambda: open_path(DATA)).pack(side='left')
         ttk.Button(links, text=tr('清除着色器缓存'), command=self.clear_shader_cache).pack(side='left', padx=6)
         ttk.Button(links, text=tr('导入 shadPS4 存档…'), command=self.import_shadps4_saves).pack(side='left')
+        files = ttk.Frame(page)
+        files.grid(row=4, column=0, columnspan=2, sticky='w', pady=(6, 0))
         for name in ('LICENSE', 'NOTICE.md', 'THIRD_PARTY_NOTICES.md'):
             path = next((p for p in (APP / name, RUNTIME / name) if p.is_file()), None)
             if path:
-                ttk.Button(links, text=name, command=lambda p=path: open_path(p)).pack(side='left', padx=2)
+                ttk.Button(files, text=name, command=lambda p=path: open_path(p)).pack(side='left', padx=2)
         self.note(page, 5, tr('{title}：非官方的 PS4 版《真三国无双7 猛将传》PC 运行时，GNU GPL v2。'
                               '不包含任何游戏文件。基于 SanctuaryPort 与 shadPS4（见 NOTICE.md）。').format(title=TITLE))
 
     # ---------------------------------------------------------------- helpers
+    def show_pkg(self, open_):
+        """Show or fold the PKG box; the toggle button is its one-line header."""
+        self.pkg_open = open_
+        self.pkg_toggle.config(text=f'{"▾" if open_ else "▸"} {tr("从自己的 PKG 解包（首次使用）")}')
+        if open_:
+            self.pkg_box.grid()
+        else:
+            self.pkg_box.grid_remove()
+
+    def toggle_pkg(self):
+        self.show_pkg(not self.pkg_open)
+
     def pick_dir(self, key, after=None):
         folder = filedialog.askdirectory(initialdir=self.v[key].get() or str(DATA))
         if folder:
@@ -534,6 +725,41 @@ class Launcher(tk.Tk):
         if use and not usable:
             return text if folder else tr('勾选了「叠加更新补丁」，但还没有选择补丁目录。')
         return None
+
+    def check_addcont(self):
+        """The DLC box's status line: the folder the runtime gets and how many add-ons it holds."""
+        folder = self.v['addcont_dir'].get().strip()
+        title_id = game_title_id(self.v['game_dir'].get().strip())
+        if not folder:
+            self.v['addcont_status'].set(
+                tr('未设置：按游戏目录旁的 addcont 自动查找。有 DLC 时，点「浏览…」选择 addcont 文件夹，'
+                   '或其中 {title_id} 那一级。').format(title_id=title_id))
+            self.dlc_label.config(foreground='#555')
+            return
+        if not Path(folder).is_dir():
+            self.v['addcont_status'].set(tr('找不到这个文件夹。'))
+            self.dlc_label.config(foreground='#b00000')
+            return
+        try:
+            where, labels = addcont_info(folder, self.v['game_dir'].get().strip())
+        except (ValueError, OSError) as error:
+            self.v['addcont_status'].set(tr('无法读取：{error}').format(error=error))
+            self.dlc_label.config(foreground='#b00000')
+            return
+        if not labels:
+            self.v['addcont_status'].set(
+                tr('没有找到 DLC。请选 addcont 或其中 {title_id} 这一级；每个 DLC 是一个以 16 位编号命名的'
+                   '子文件夹，而且要先解包。').format(title_id=title_id))
+            self.dlc_label.config(foreground='#a06000')
+            return
+        names = tr('、').join(p.name for p in labels[:6]) + ('…' if len(labels) > 6 else '')
+        if where.resolve() == Path(folder).resolve():
+            text = tr('找到 {count} 个 DLC：{names}').format(count=len(labels), names=names)
+        else:
+            text = tr('找到 {count} 个 DLC（在 {folder} 里）：{names}').format(
+                count=len(labels), folder=where.name, names=names)
+        self.v['addcont_status'].set(text)
+        self.dlc_label.config(foreground='#555')
 
     def start_capture(self, button, append):
         self.capture = (button, append)
@@ -630,6 +856,7 @@ class Launcher(tk.Tk):
             messagebox.showerror(TITLE, tr('无法读取 PKG：{error}').format(error=error))
             return
         default = APP / ('GameData' if key == 'game_dir' else 'UpdateData')
+        self.show_pkg(True)                  # the progress bar must be visible while it runs
         target = filedialog.askdirectory(title=tr('选择解包到的文件夹（建议空文件夹）'), initialdir=str(APP))
         target = Path(target) if target else default
         if not messagebox.askokcancel(TITLE, tr('把\n{pkg}\n解包到\n{target}\n？{title_id}').format(
@@ -751,6 +978,7 @@ class Launcher(tk.Tk):
         pad_codes = {n: c for c, n in PAD_BUTTONS}
         pad = {b: pad_codes[v.get()] for b, v in self.pad_vars.items() if pad_codes[v.get()] != PAD_SDL_DEFAULT[b]}
         self.cfg.update(game_dir=self.v['game_dir'].get().strip(), update_dir=self.v['update_dir'].get().strip(),
+                        addcont_dir=self.v['addcont_dir'].get().strip(),
                         use_update=self.v['use_update'].get(), gamma=round(self.v['gamma'].get(), 2),
                         vsync=self.v['vsync'].get(), keys={b: v.get() for b, v in self.key_vars.items()},
                         pad=pad, perf_stats=self.v['perf_stats'].get(), diagnostics=self.v['diagnostics'].get(),
@@ -767,6 +995,7 @@ class Launcher(tk.Tk):
                    'rcas': int(self.v['rcas'].get()), 'rcas_strength': int(self.v['rcas_strength'].get()),
                    'show_fps': int(self.v['show_fps'].get()), 'vibration': int(self.v['vibration'].get()),
                    'mouse_lock': int(self.v['mouse_lock'].get()),
+                   'glyph_style': {n: k for k, n in GLYPH_STYLES}.get(self.v['glyph_style'].get(), 'auto'),
                    'temporal_aa': temporal_aa,
                    'frame_generation': int(self.v['frame_gen'].get() and temporal_aa != 'off'),
                    'object_motion': int(self.v['object_motion'].get()),
@@ -794,6 +1023,12 @@ class Launcher(tk.Tk):
             env['SANCTUARY_PAD_MAP'] = ','.join(f'{b}={c}' for b, c in self.cfg['pad'].items())
         if self.cfg['use_update'] and self.cfg['update_dir']:
             env['SANCTUARY_PATCH_DIR'] = str(Path(self.cfg['update_dir']).resolve())
+        # The folder holding the DLC subfolders, one per label; without it run.py looks for
+        # addcont/<TITLE_ID> beside the game on its own.
+        if self.cfg['addcont_dir']:
+            where = addcont_location(self.cfg['addcont_dir'], self.cfg['game_dir'])
+            if where:
+                env['SANCTUARY_ADDCONT_DIR'] = str(where.resolve())
         # Particle buffers the CPU and GPU both write every frame (BufferCache shared regions).
         env['SANCTUARY_SHARED_BUFFERS'] = '1' if self.cfg.get('shared_memory', True) else '0'
         if self.cfg['perf_stats']:

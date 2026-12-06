@@ -12,3 +12,14 @@ Backported 2026-12-06 (picked from the list SpartanPort's gpu/VENDOR.txt keeps f
   e6c79a5fe CE/DE counter synchronization (#5406), 7ea677e56 PM4 packet size read before running it
   (#5541), ee0364a9c mip levels clamped to the full mip chain (#5453), ca36c7e31 subresource extents
   compared per dimension (#5524), 92c7a8843 D32 <-> D32S8 copies through a buffer (#5261).
+Backported 2026-12-06 (audit of b4e7ae7..41aa1529):
+  12c5978f nested IB coroutine frames destroyed (#5258), 612713d5 GS runtime info compares
+  num_invocations (#5078), de278985 S_SENDMSG GS EmitCut (#5487), 1b9d1591 chained indirect
+  buffers replace the current one (#5542), 78bedfac CFG fallthrough edges kept (#5365, without its
+  cache version bump: ours follows the shader sources hash), c34ca21f EXEC scope after an empty
+  branch (#5220), 524be7c1 GetUserData kept out of phi folding (#5427); from b6f0c58d (#5494) only
+  the PM4CmdStrmoutBufferUpdate address helpers (stream-out itself is vk_stream_out.cpp).
+  Then (GitHub #15, effects garbled on AMD): 945dbc3c subgroup barriers between shared memory
+  writes and reads within a wave (#5285), 08225c2b singleton dimensions in the LDS barrier
+  analysis (#5429); and fecfbed0 colour images never bound as stencil (#5118), 9ac8b23b
+  CLEAR_STATE register defaults (#5668), 14ada48a FMASK decompress eliminates fast clears (#5283).

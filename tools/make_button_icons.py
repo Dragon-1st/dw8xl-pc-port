@@ -1,0 +1,172 @@
+# SPDX-License-Identifier: GPL-2.0-or-later
+"""Draws the Xbox button icons that replace DW8XL's PlayStation ones (launcher/button_icons/xbox).
+
+Each Xbox button gets its pieces here, drawn at the size and place of the PlayStation icons they
+cover: icon_<LABEL>.dds (64x64, a lone button), half_<LABEL>.dds (60x48, one plate of the L1 R1 /
+L2 R2 bars) and labelled_<LABEL>.dds (128x64, the OPTIONS / PAD BUTTON prompt). Which piece goes
+over which game texture follows the player's button map, so run.py puts them together at every
+start (scripts/button_icons.py). Nothing is taken from the game or from Microsoft. Needs Pillow:
+run it again after changing a drawing and commit the .dds files (players need no Pillow).
+
+    python tools/make_button_icons.py [--preview out/button_icons.png]
+"""
+import argparse
+import sys
+from pathlib import Path
+
+from PIL import Image, ImageDraw, ImageFont
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'scripts'))
+from button_icons import ICON_DIR, LABELS, dds_bytes  # noqa: E402
+
+FONT = ROOT / 'gpu' / 'third_party' / 'imgui' / 'misc' / 'fonts' / 'Roboto-Medium.ttf'  # Apache-2.0
+SS = 4  # drawn at 4x, then reduced: smooth edges
+
+# Xbox face colours.
+FACE_COLOURS = {'A': (96, 196, 64), 'B': (226, 64, 50), 'X': (52, 120, 230), 'Y': (240, 192, 40)}
+
+
+def font(size):
+    return ImageFont.truetype(str(FONT), size * SS)
+
+
+def box(*values):
+    return [v * SS for v in values]
+
+
+def text(draw, centre, label, size, fill, stroke=2, stroke_fill=(16, 16, 16)):
+    draw.text((centre[0] * SS, centre[1] * SS), label, font=font(size), fill=fill, anchor='mm',
+              stroke_width=stroke * SS, stroke_fill=stroke_fill)
+
+
+def vertical_gradient(size, top, bottom):
+    gradient = Image.new('RGBA', size)
+    pixels = gradient.load()
+    for y in range(size[1]):
+        t = y / max(size[1] - 1, 1)
+        colour = tuple(round(a + (b - a) * t) for a, b in zip(top, bottom)) + (255,)
+        for x in range(size[0]):
+            pixels[x, y] = colour
+    return gradient
+
+
+def shaded(image, shape, top, bottom):
+    """Fills shape (a function drawing a mask) with a top-to-bottom gradient."""
+    mask = Image.new('L', image.size)
+    shape(ImageDraw.Draw(mask))
+    image.paste(vertical_gradient(image.size, top, bottom), (0, 0), mask)
+
+
+def face(image, label, colour):
+    draw = ImageDraw.Draw(image)
+    draw.ellipse(box(2, 8, 46, 45), fill=(12, 12, 12, 255))                  # side of the button
+    draw.ellipse(box(3, 9, 45, 44), fill=(40, 40, 40, 255))
+    draw.ellipse(box(2, 3, 46, 39), fill=(12, 12, 12, 255))                  # rim
+    shaded(image, lambda d: d.ellipse(box(4, 5, 44, 37), fill=255), (112, 112, 112), (58, 58, 58))
+    text(draw, (24, 21.5), label, 22, colour)
+
+
+def shoulder(image, label):
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(box(2, 9, 46, 41), radius=6 * SS, fill=(12, 12, 12, 255))
+    draw.rounded_rectangle(box(3, 10, 45, 40), radius=5 * SS, fill=(36, 36, 36, 255))
+    draw.rounded_rectangle(box(4, 3, 44, 33), radius=7 * SS, fill=(12, 12, 12, 255))
+    shaded(image, lambda d: d.rounded_rectangle(box(6, 5, 42, 31), radius=5 * SS, fill=255),
+           (104, 104, 104), (56, 56, 56))
+    text(draw, (24, 18), label, 19, (250, 250, 250))
+
+
+def stick(image, label):
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(box(15, 26, 33, 45), radius=6 * SS, fill=(12, 12, 12, 255))  # shaft
+    draw.rounded_rectangle(box(17, 27, 31, 43), radius=5 * SS, fill=(40, 40, 40, 255))
+    draw.ellipse(box(2, 3, 46, 35), fill=(12, 12, 12, 255))
+    shaded(image, lambda d: d.ellipse(box(4, 5, 44, 33), fill=255), (112, 112, 112), (58, 58, 58))
+    text(draw, (24, 19), label, 17, (250, 250, 250))
+
+
+def half(image, label):
+    draw = ImageDraw.Draw(image)
+    draw.rounded_rectangle(box(0, 0, 60, 48), radius=4 * SS, fill=(18, 22, 28, 255))
+    shaded(image, lambda d: d.rounded_rectangle(box(2, 2, 58, 46), radius=3 * SS, fill=255),
+           (78, 90, 104), (34, 40, 50))
+    size = 30 if len(label) <= 2 else 17
+    text(draw, (30, 24), label, size, (214, 222, 230), stroke=1, stroke_fill=(20, 24, 30))
+
+
+def labelled(image, label):
+    glyph = label.lower()
+    draw = ImageDraw.Draw(image)
+    text(draw, (36, 11), label, 17, (250, 250, 250), stroke=2)
+    small_button(image, (36, 35), glyph)
+
+
+def small_button(image, centre, glyph, scale=1.0):
+    """The small round View / Menu key, its symbol on it."""
+    draw = ImageDraw.Draw(image)
+    cx, cy = centre
+
+    def at(x0, y0, x1, y1):
+        return box(cx + x0 * scale, cy + y0 * scale, cx + x1 * scale, cy + y1 * scale)
+
+    draw.ellipse(at(-13, -12, 13, 12), fill=(12, 12, 12, 255))
+    shaded(image, lambda d: d.ellipse(at(-11, -10, 11, 10), fill=255), (112, 112, 112), (58, 58, 58))
+    white = (245, 245, 245, 255)
+    width = max(1, round(2 * scale)) * SS
+    if glyph == 'menu':  # three lines
+        for y in (-5, 0, 5):
+            draw.rounded_rectangle(at(-6, y - 1, 6, y + 1), radius=SS, fill=white)
+    else:  # two overlapping windows
+        draw.rounded_rectangle(at(-7, -6, 3, 2), radius=SS, outline=white, width=width)
+        draw.rounded_rectangle(at(-3, -2, 7, 6), radius=SS, fill=(70, 70, 70, 255), outline=white,
+                               width=width)
+
+
+def lone(image, label):
+    """A button by itself, in the 64x64 slot of a PlayStation face/shoulder/stick icon."""
+    if label in FACE_COLOURS:
+        face(image, label, FACE_COLOURS[label])
+    elif label in ('LB', 'RB', 'LT', 'RT'):
+        shoulder(image, label)
+    elif label in ('LS', 'RS'):
+        stick(image, label)
+    else:
+        small_button(image, (24, 22), label.lower(), scale=1.6)
+
+
+PIECES = {'icon': ((64, 64), lone, LABELS),
+          'half': ((60, 48), half, LABELS),
+          'labelled': ((128, 64), labelled, ('MENU', 'VIEW'))}
+
+
+def render(size, draw, label):
+    image = Image.new('RGBA', (size[0] * SS, size[1] * SS), (0, 0, 0, 0))
+    draw(image, label)
+    return image.resize(size, Image.LANCZOS)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    parser.add_argument('--preview', type=Path, help='also write a PNG of every piece')
+    args = parser.parse_args()
+    ICON_DIR.mkdir(parents=True, exist_ok=True)
+    images = []
+    for kind, (size, draw, labels) in PIECES.items():
+        for label in labels:
+            image = render(size, draw, label)
+            (ICON_DIR / f'{kind}_{label}.dds').write_bytes(dds_bytes(*image.size, image.tobytes()))
+            images.append(image)
+    if args.preview:
+        columns = 12
+        sheet = Image.new('RGBA', (columns * 136, ((len(images) + columns - 1) // columns) * 72),
+                          (90, 90, 120, 255))
+        for i, image in enumerate(images):
+            sheet.alpha_composite(image, ((i % columns) * 136, (i // columns) * 72))
+        args.preview.parent.mkdir(parents=True, exist_ok=True)
+        sheet.save(args.preview)
+    print(f'{len(images)} pieces in {ICON_DIR}')
+
+
+if __name__ == '__main__':
+    main()

@@ -195,6 +195,36 @@ def main():
         sys.exit(20)
     missing = parse_cpu_features(features.stdout)
 
+    # Button icons (GitHub #13): dw8xl.ini glyph_style = auto (the connected gamepad), xbox or
+    # playstation. Xbox icons are textures drawn over the game's (tools/make_button_icons.py).
+    import gamepad
+    choice = env.get('SANCTUARY_GLYPH_STYLE') or \
+        graphics_options.read_ini(env['SANCTUARY_CONFIG']).get('glyph_style', 'auto')
+    probe_output = ''
+    if choice == 'auto':
+        try:
+            probe_output = subprocess.run([str(probe), '--gamepad'], stdin=subprocess.DEVNULL,
+                                          stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True,
+                                          timeout=15, creationflags=no_console()).stdout
+        except (OSError, subprocess.TimeoutExpired):
+            pass
+    style, _, pad_name = gamepad.resolve(choice, probe_output)
+    if style == 'xbox':
+        import button_icons
+        icons = out / 'button_icons'
+        try:
+            count = button_icons.build(icons, env.get('SANCTUARY_PAD_MAP', ''))
+        except OSError as error:
+            print(f'Button icons: {error}', flush=True)
+            count = 0
+        if count:
+            packs = env.get('SANCTUARY_TEXTURE_PACKS')
+            env['SANCTUARY_TEXTURE_PACKS'] = os.pathsep.join(p for p in (str(icons), packs) if p)
+        else:
+            style = 'playstation'
+    print(f'Button icons: {"xbox" if style == "xbox" else "playstation"}'
+          + (f' ({pad_name})' if pad_name else ''), flush=True)
+
     game = Path(env.get('SANCTUARY_GAME_DIR', PORT.parent / 'CUSA00243'))
     if not (game / 'eboot.bin').is_file():
         fail(f'No eboot.bin in {game} (set SANCTUARY_GAME_DIR).')

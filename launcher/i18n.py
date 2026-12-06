@@ -54,6 +54,8 @@ def tr(text):
 EN = {
     # ---- option lists
     '关': 'Off',
+    '自动（按连接的手柄）': 'Automatic (the connected controller)',
+    '按键图标': 'Button icons',
     'DLSS（NVIDIA RTX）': 'DLSS (NVIDIA RTX)',
     '官方源': 'Official servers',
     '清华 TUNA 镜像': 'Tsinghua TUNA mirror',
@@ -133,9 +135,22 @@ EN = {
     '游戏目录（已解包的游戏，含 eboot.bin）': 'Game folder (the unpacked game, with eboot.bin)',
     '浏览…': 'Browse…',
     '更新补丁目录（可选）': 'Update folder (optional)',
+    'DLC 文件夹（可选）': 'DLC folder (optional)',
+    'DLC 必须是已经解包的文件夹（加密的 PKG 不能直接用）。':
+        'DLC must be unpacked folders (an encrypted PKG cannot be used directly).',
+    '未设置：按游戏目录旁的 addcont 自动查找。有 DLC 时，点「浏览…」选择 addcont 文件夹，'
+    '或其中 {title_id} 那一级。':
+        'Not set: addcont beside the game folder is searched automatically. If you have DLC, click '
+        '"Browse…" and choose the addcont folder, or the {title_id} folder inside it.',
+    '没有找到 DLC。请选 addcont 或其中 {title_id} 这一级；每个 DLC 是一个以 16 位编号命名的'
+    '子文件夹，而且要先解包。':
+        'No DLC found. Choose the addcont folder or the {title_id} folder inside it; each DLC is a '
+        'subfolder named with a 16-character id, and must be unpacked first.',
+    '找到 {count} 个 DLC：{names}': 'Found {count} DLC folders: {names}',
+    '找到 {count} 个 DLC（在 {folder} 里）：{names}': 'Found {count} DLC folders (in {folder}): {names}',
     '启动时叠加更新补丁（不勾选则只运行本体）':
         'Apply the update when starting (unchecked: run the base game only)',
-    '准备游戏：从自己的 PKG 解包': 'Prepare the game: unpack your own PKG',
+    '从自己的 PKG 解包（首次使用）': 'Unpack from your own PKG (first-time setup)',
     '解包本体 PKG…': 'Unpack game PKG…',
     '解包更新补丁 PKG…': 'Unpack update PKG…',
     '只支持从你自己的主机导出的 fake PKG（fPKG）；零售加密 PKG 需要主机密钥，不支持。'
@@ -155,15 +170,20 @@ EN = {
     '亮度（1.00 = 原样）': 'Brightness (1.00 = original)',
     '各向异性过滤': 'Anisotropic filtering',
     '时间抗锯齿': 'Temporal AA',
-    'FXAA（配合 FSR 3 / DLSS 可再平滑光效边缘，略微变软）':
-        'FXAA (with FSR 3 / DLSS smooths the edges of effects further, slightly softer)',
+    'FXAA': 'FXAA',
+    '配合 FSR 3 / DLSS 可再平滑光效边缘，略微变软。':
+        'With FSR 3 / DLSS it smooths the edges of effects further, slightly softer.',
     '抗锯齿': 'Anti-aliasing',
-    'FSR RCAS 锐化，强度': 'FSR RCAS sharpening, strength',
+    'FSR RCAS 锐化': 'FSR RCAS sharpening',
+    '强度 0–100：数值越大，边缘越锐利，也越容易出现白边。':
+        'Strength 0–100: higher values sharpen edges more, and white fringes show up sooner.',
     '锐化': 'Sharpening',
     '帧生成': 'Frame generation',
-    'FSR 3 帧生成（实验性）：在两帧之间插入一帧，需要开启时间抗锯齿、120Hz 以上显示器，并使用全屏或无边框全屏':
-        'FSR 3 frame generation (experimental): inserts a frame between two frames; needs temporal AA, '
-        'a 120 Hz or faster display, and fullscreen or borderless fullscreen',
+    'FSR 3 帧生成（实验性）': 'FSR 3 frame generation (experimental)',
+    '在两帧之间插入一帧，需要开启时间抗锯齿、120Hz 以上显示器，并使用全屏或无边框全屏。':
+        'Inserts a frame between two frames; needs temporal AA, a 120 Hz or faster display, and '
+        'fullscreen or borderless fullscreen.',
+    '运动矢量': 'Motion vectors',
     '人物运动矢量': 'Character motion',
     '告诉 FSR 3 / DLSS 每个人物怎么移动（减少人群中的闪烁和拖影）；画面异常时可关闭':
         'Tells FSR 3 / DLSS how each character moves (less flicker and ghosting in crowds); '
@@ -171,15 +191,16 @@ EN = {
     '画面比例': 'Aspect ratio',
     '渲染分辨率': 'Render resolution',
     '镜头距离': 'Camera distance',
-    '超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。'
-    '渲染分辨率：3D 场景按 2560×1440 或 3840×2160 绘制（实验性，只用于 16:9，'
-    '对显卡要求高，界面仍按 1080p 绘制后放大）；选了超宽画面时按 1920×1080。'
-    '镜头距离：战斗中镜头离人物的远近。以上都在下次启动游戏时生效。':
+    '超宽画面：3D 场景铺满全宽，界面和过场影片保持 16:9 居中；16:9 屏幕上会上下留黑边。':
         'Ultrawide: the 3D scene fills the full width; the HUD, menus and cutscenes stay 16:9 and centered. '
-        'On a 16:9 screen it is letterboxed. Render resolution: the 3D scene is drawn at 2560×1440 or '
-        '3840×2160 (experimental, 16:9 only, demanding on the GPU; the HUD is still drawn at 1080p and '
-        'scaled up); with an ultrawide aspect ratio it is 1920×1080. Camera distance: how far the battle '
-        'camera is from your character. All of these take effect the next time the game starts.',
+        'On a 16:9 screen it is letterboxed.',
+    '3D 场景按 2560×1440 或 3840×2160 绘制（实验性，只用于 16:9，对显卡要求高，'
+    '界面仍按 1080p 绘制后放大）；选了超宽画面时按 1920×1080。':
+        'The 3D scene is drawn at 2560×1440 or 3840×2160 (experimental, 16:9 only, demanding on the GPU; '
+        'the HUD is still drawn at 1080p and scaled up); with an ultrawide aspect ratio it is 1920×1080.',
+    '战斗中镜头离人物的远近。': 'How far the battle camera is from your character.',
+    '以上设置都在下次启动游戏时生效；把鼠标停在选项上会显示详细说明。':
+        'All of these take effect the next time the game starts; hover an option to see what it does.',
     '游戏中 Alt+Enter 切换窗口 / 无边框全屏；Insert 或手柄 LT + 按下右摇杆打开设置菜单（可退出游戏）；'
     'Alt+F4 直接退出。':
         'In game: Alt+Enter switches between windowed and borderless fullscreen; Insert or LT + right stick '
@@ -247,11 +268,14 @@ EN = {
         'only a new build will download the toolchain again.',
     # ---- Advanced page
     '性能统计': 'Performance stats',
+    '每 10 秒写入日志': 'Write to the log every 10 seconds',
     '每 10 秒把帧率、帧时间和 GPU 耗时写入日志': 'Write FPS, frame times and GPU times to the log every 10 seconds',
     '诊断模式': 'Diagnostics',
+    'F11 抓帧（很慢）': 'F11 frame capture (very slow)',
     'F11 抓帧到 UserData\\user\\captures，并转储渲染目标（很慢）':
         'F11 captures a frame to UserData\\user\\captures and dumps render targets (very slow)',
     '共享内存': 'Shared memory',
+    'CPU 与 GPU 共用（实验性）': 'Shared with the GPU (experimental)',
     'CPU 与 GPU 共用特效粒子内存（实验性；解决火计等特效掉帧，画面异常时可关闭）':
         'CPU and GPU share the particle effect memory (experimental; fixes slowdowns with fire attacks and '
         'other effects; turn off if the picture looks wrong)',

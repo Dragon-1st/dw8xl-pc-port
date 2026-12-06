@@ -58,6 +58,8 @@ DW8XL PC Port 在 x86-64 Windows 上原生运行 PS4 版游戏自身的可执行
 
 1. 运行 `DW8XL.exe`（启动器）。
 2. 「游戏」页：选择已解密的游戏目录；或使用「解包本体 PKG…」，处理从自己主机制作的 fake PKG。
+   「DLC 文件夹」可选：选 `addcont` 文件夹，或其中 `<TITLE_ID>`（如 `CUSA00159`）这一级，下方会显示识别到的
+   DLC 数量。DLC 必须是已经解包的文件夹（PKG 是加密的，需要先解包），每个 DLC 是一个以 16 位编号命名的子文件夹。
 3. 如果发布包不含运行时（`Runtime\bin` 为空），在「编译运行时」页点击「编译并安装运行时」。
    启动器会下载便携版 MSYS2 工具链（约 1.5 GB，放在 `UserData\toolchain`，不安装到系统）并编译随附的源码。
 4. 调整设置和键位，点击「开始游戏」。
@@ -94,6 +96,15 @@ DW8XL PC Port 在 x86-64 Windows 上原生运行 PS4 版游戏自身的可执行
 
 DLSS 需要 NVIDIA 的运行库 DLL，本仓库不包含；打包时如果有该文件，发布包会附带。
 技术细节见 [docs/UPSCALER.md](docs/UPSCALER.md)。
+
+### 性能与实验性选项
+
+| 选项 | 默认 | 说明 |
+| --- | --- | --- |
+| `split_submit` | 开启 | 每 500 个绘制就把已录制的工作提交给 GPU，让 GPU 在 CPU 继续录制时先做前半帧。若出现闪烁或花屏，在 `UserData\dw8xl.ini` 里写 `split_submit=0`（或关掉游戏内菜单的「Split GPU submissions (experimental)」，或设置 `SANCTUARY_SPLIT_SUBMIT=0`）。 |
+| `SANCTUARY_STREAMOUT=1` | 关闭 | 实验性：把几何着色器的流输出（火焰粒子）按 Vulkan transform feedback 运行，而不是跳过这些绘制。会掉约 10 FPS。只能通过环境变量开启。 |
+| `glyph_style` | auto | 游戏里的按键图标：`auto` 在连接 Xbox 类手柄时显示 Xbox 图标，`xbox` 总是显示，`playstation` 不替换（启动器「手柄」页）。图标跟随手柄的按键映射。仅港版（CUSA00159）。 |
+| `SANCTUARY_DUMP_TEXTURES=1` | 关闭 | 把游戏上传的每张贴图按内容哈希命名、以 DDS 导出到 `UserData\user\texture_dump`。同名、同尺寸同格式的 DDS 放进 `UserData\user\textures` 即可替换这张贴图。只能通过环境变量开启。 |
 
 ## 从源码编译
 
