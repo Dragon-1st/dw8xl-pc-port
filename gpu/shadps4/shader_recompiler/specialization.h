@@ -4,6 +4,7 @@
 #pragma once
 
 #include <bitset>
+#include <cstdlib>
 
 #include "common/types.h"
 #include "shader_recompiler/backend/bindings.h"
@@ -12,6 +13,37 @@
 #include "shader_recompiler/profile.h"
 
 namespace Shader {
+
+/// sanctuary: the sampler's ForceDegamma bit is the only sRGB decode an 8-bit Unorm T# can get
+/// (the view format decides the hardware one). SANCTUARY_FORCE_DEGAMMA overrides it so a run can
+/// add or drop that decode without rebuilding: 0 never decodes, 1 decodes every 8-bit Unorm
+/// sample, unset keeps the game's S# bit. Folded into SamplerSpecialization, so a change compiles
+/// a different shader instead of reusing the cached one.
+inline u8 ForceDegammaMode() {
+    static const u8 mode = [] {
+        const char* v = std::getenv("SANCTUARY_FORCE_DEGAMMA");
+        if (v == nullptr || *v == '\0') {
+            return u8{2};
+        }
+        switch (*v) {
+        case '0':
+        case 'n':
+        case 'N':
+        case 'f':
+        case 'F':
+            return u8{0};
+        case '1':
+        case 'y':
+        case 'Y':
+        case 't':
+        case 'T':
+            return u8{1};
+        default:
+            return u8{2};
+        }
+    }();
+    return mode;
+}
 
 struct VsAttribSpecialization {
     u32 divisor{};
@@ -152,7 +184,10 @@ struct StageSpecialization {
         ForEachSharp(samplers, info->samplers,
                      [](auto& spec, const auto& desc, AmdGpu::Sampler sharp) {
                          spec.force_unnormalized = sharp.force_unnormalized;
-                         spec.force_degamma = sharp.force_degamma;
+                         // sanctuary: the mode is part of the key (see ForceDegammaMode).
+                         const u8 mode = ForceDegammaMode();
+                         spec.force_degamma =
+                             mode == 0 ? 0 : (mode == 1 ? 1 : u8(sharp.force_degamma != 0));
                      });
 
         // Initialize runtime_info fields that rely on analysis in tessellation passes

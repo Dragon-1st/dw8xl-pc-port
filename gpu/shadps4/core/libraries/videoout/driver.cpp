@@ -31,6 +31,7 @@
 #include "video_core/renderer_vulkan/vk_presenter.h"
 #include "video_core/renderer_vulkan/vk_rasterizer.h"
 #include "video_core/renderer_vulkan/vk_scheduler.h"
+#include "video_core/renderer_vulkan/vk_cpu_profile.h"
 #include "video_core/renderer_vulkan/vk_pass_stats.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
 
@@ -384,6 +385,18 @@ void VideoOutDriver::Flip(const Request& req) {
                         (wait_now[4] - last_wait[4]) / 1e6, (wait_now[6] - last_wait[6]) / 1e6);
         }
         std::copy(std::begin(wait_now), std::end(wait_now), std::begin(last_wait));
+        // CPU split of the GPU-side threads (vk_cpu_profile.h): this frame, and the 5 s window.
+        static Vulkan::CpuProfile::Snapshot last_profile = Vulkan::CpuProfile::Take(),
+                                            window_profile = last_profile;
+        static u64 last_flip_tsc = __rdtsc(), window_tsc = last_flip_tsc;
+        const auto profile = Vulkan::CpuProfile::Take();
+        const u64 flip_tsc = __rdtsc();
+        if (stall) {
+            Vulkan::CpuProfile::Print("       ", Vulkan::CpuProfile::Delta(profile, last_profile),
+                                      1.0, flip_tsc - last_flip_tsc, false);
+        }
+        last_profile = profile;
+        last_flip_tsc = flip_tsc;
         if (stall) {
             std::printf("       fault handlers: %llu read faults %.1f ms, write faults %.1f ms\n",
                         static_cast<unsigned long long>(rf - last_rf), (trf - last_trf) / 1e6,
@@ -550,6 +563,10 @@ void VideoOutDriver::Flip(const Request& req) {
                                 proxy / frames, native / frames);
                 }
             }
+            Vulkan::CpuProfile::Print("", Vulkan::CpuProfile::Delta(profile, window_profile),
+                                      frames, flip_tsc - window_tsc, true);
+            window_profile = profile;
+            window_tsc = flip_tsc;
             presenter->GetRasterizer().GetPipelineCache().ReportCompilerStats();
             Vulkan::WaitDiagnostics::Report();
             Vulkan::PassStats::Report(frames);

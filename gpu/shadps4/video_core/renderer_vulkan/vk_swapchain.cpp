@@ -136,10 +136,11 @@ bool Swapchain::AcquireNextImage() {
     vk::Device device = instance.GetDevice();
     // sanctuary: the present thread waits on the CPU (a fence signaled with image_acquired) until the
     // acquired image is really free, before the blit that waits for image_acquired is submitted.
-    // Everything runs on one queue, so a blit stuck waiting for the display would hold back the
-    // game's next GPU work too (GitHub #103), and some drivers (amdvlk, V-Sync off) failed outright
-    // when the GPU waited on an image they had not given back yet. To keep that wait short, the
-    // image is usually acquired already right after the previous present (TryAcquireEarly).
+    // The blit is submitted on the graphics queue, so a blit stuck waiting for the display would
+    // hold back the game's next GPU work too (GitHub #103; presents themselves have a queue of
+    // their own, vk_instance.cpp), and some drivers (amdvlk, V-Sync off) failed outright when the
+    // GPU waited on an image they had not given back yet. To keep that wait short, the image is
+    // usually acquired already right after the previous present (TryAcquireEarly).
     const vk::Fence fence = UseAcquireFence() ? image_acquired_fences[frame_index] : vk::Fence{};
     vk::Result result;
     if (acquired_early) {

@@ -48,12 +48,14 @@ namespace Vulkan {
 
 namespace {
 // sanctuary: the test knobs that change recompiled SPIR-V (SANCTUARY_LIGHTING_TEST=dref,
-// SANCTUARY_AMD_PATHS_OFF=shaderext) get their own shader binary cache version.
+// SANCTUARY_AMD_PATHS_OFF=shaderext, SANCTUARY_NO_AMD_EXT) get their own shader binary cache
+// version.
 u32 CurrentShaderBinaryVersion() {
     return LightingTest::ShaderBinaryVersion(
         Serialization::ShaderBinaryVersion,
         LightingTest::ShaderBinarySalt(LightingTest::Current().dref,
-                                       AmdPathsOff::Current().shaderext));
+                                       AmdPathsOff::Current().shaderext) |
+            (AmdPathsOff::NoAmdExtSalt() << 2));
 }
 } // namespace
 

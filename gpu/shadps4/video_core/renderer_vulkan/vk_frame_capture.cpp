@@ -19,6 +19,9 @@ struct Target {
     VAddr address{};
     vk::Format format{};
     u32 width{}, height{};
+    /// sanctuary: the view format a sample decodes with (an sRGB view of a Unorm image decodes;
+    /// the image format alone does not say whether a texture gets the sRGB->linear conversion).
+    vk::Format view_format{vk::Format::eUndefined};
     bool operator==(const Target&) const = default;
 };
 
@@ -70,7 +73,12 @@ std::string Describe(const Target& t) {
     if (!t.address) {
         return "-";
     }
-    return std::format("{:#x} {} {}x{}", t.address, vk::to_string(t.format), t.width, t.height);
+    std::string text =
+        std::format("{:#x} {} {}x{}", t.address, vk::to_string(t.format), t.width, t.height);
+    if (t.view_format != vk::Format::eUndefined && t.view_format != t.format) {
+        text += std::format(" view {}", vk::to_string(t.view_format));
+    }
+    return text;
 }
 
 void AddSampled(Entry& entry) {
@@ -390,9 +398,11 @@ void FrameCapture::Text(std::string text) {
     pending_buffers.push_back(std::move(text));
 }
 
-void FrameCapture::Sampled(const VideoCore::ImageInfo& info, bool storage) {
+void FrameCapture::Sampled(const VideoCore::ImageInfo& info, bool storage, vk::Format view_format) {
     if (pending_sampled.size() < 64) {
-        pending_sampled.emplace_back(ToTarget(info), storage);
+        auto target = ToTarget(info);
+        target.view_format = view_format;
+        pending_sampled.emplace_back(target, storage);
     }
 }
 

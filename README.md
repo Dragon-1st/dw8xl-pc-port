@@ -113,6 +113,7 @@ when it was available at packaging time. Technical details: [docs/UPSCALER.md](d
 | `glyph_style` | auto | Button icons in the game: `auto` shows Xbox icons while an Xbox-style controller is connected, `xbox` always, `playstation` never (launcher: *Controller* page). The icons follow the controller's button map. HK release (CUSA00159) only. |
 | `depth_of_field`, `dof_strength` | 1, 100 | The game's depth of field (distant and near blur): `depth_of_field=0` turns it off, `dof_strength` 0–100 weakens it (100 = as the game ships). Launcher: *Display* page. Takes effect at the next game start. |
 | `SANCTUARY_DUMP_TEXTURES=1` | off | Writes every texture the game uploads to `UserData\user\texture_dump` as DDS, named by a hash of its contents. A DDS of the same size and format put in `UserData\user\textures` under that name replaces the texture. Environment variable only. |
+| `SANCTUARY_SHARED_PRESENT_QUEUE=1` | off | Presents normally use a second Vulkan queue of the graphics family (when the GPU has one, e.g. NVIDIA), so a slow `vkQueuePresentKHR` cannot stall the game's submissions. This variable puts presents back on the game's queue (the old behaviour) for A/B comparison. Environment variable only. |
 
 ## Building from source
 

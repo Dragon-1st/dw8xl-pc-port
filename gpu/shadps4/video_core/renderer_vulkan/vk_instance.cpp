@@ -318,6 +318,14 @@ bool Instance::CreateDevice() {
 
     boost::container::static_vector<const char*, 64> enabled_extensions;
     const auto add_extension = [&](std::string_view extension) -> bool {
+        // sanctuary: GitHub #15 test switches (vk_amd_paths.h).
+        if (AmdPathsOff::ExtensionBlocked(extension)) {
+            LOG_WARNING(Render_Vulkan, "Extension {} treated as unavailable (test switch).",
+                        extension);
+            std::printf("GPU: extension %.*s treated as unavailable\n", int(extension.size()),
+                        extension.data());
+            return false;
+        }
         const auto result =
             std::find_if(available_extensions.begin(), available_extensions.end(),
                          [&](const std::string& name) { return name == extension; });
@@ -361,13 +369,25 @@ bool Instance::CreateDevice() {
     maintenance_8 = add_extension(VK_KHR_MAINTENANCE_8_EXTENSION_NAME);
     attachment_feedback_loop = add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_LAYOUT_EXTENSION_NAME);
     if (attachment_feedback_loop) {
-        attachment_feedback_loop =
+        attachment_feedback_loop_dynamic =
             add_extension(VK_EXT_ATTACHMENT_FEEDBACK_LOOP_DYNAMIC_STATE_EXTENSION_NAME);
-        if (!attachment_feedback_loop) {
+        // sanctuary: SANCTUARY_FEEDBACK_LAYOUT_ONLY=1 keeps the layout without the dynamic state
+        // (AMD, GitHub #15): the feedback image usage and layout, as NVIDIA runs them (no
+        // pipeline lists the dynamic state, so it never takes effect there either).
+        if (!attachment_feedback_loop_dynamic && AmdPathsOff::FeedbackLayoutOnly()) {
+            std::printf("GPU: SANCTUARY_FEEDBACK_LAYOUT_ONLY: attachment feedback loop layout "
+                        "without its dynamic state\n");
+        } else if (!attachment_feedback_loop_dynamic) {
             // We want both extensions so remove the first if the second isn't available
             enabled_extensions.pop_back();
+            attachment_feedback_loop = false;
         }
     }
+    std::printf("GPU: attachment feedback loops: %s\n",
+                attachment_feedback_loop
+                    ? (attachment_feedback_loop_dynamic ? "feedback loop layout, dynamic state"
+                                                        : "feedback loop layout")
+                    : "general layout");
     depth_range_unrestricted = add_extension(VK_EXT_DEPTH_RANGE_UNRESTRICTED_EXTENSION_NAME);
     dynamic_state_3 = add_extension(VK_EXT_EXTENDED_DYNAMIC_STATE_3_EXTENSION_NAME);
     if (dynamic_state_3) {
@@ -527,12 +547,20 @@ bool Instance::CreateDevice() {
         sparse_queue_family_index = static_cast<u32>(sparse_family - family_properties.begin());
     }
 
-    // sanctuary: a second queue of the graphics family for presents when the GPU has one (NVIDIA
-    // has 16, AMD one): see HasSeparatePresentQueue. Opt-in until it is tested on NVIDIA (GitHub
-    // #103): SANCTUARY_PRESENT_QUEUE=1 turns it on; otherwise presents use the graphics queue.
-    const char* present_queue_env = std::getenv("SANCTUARY_PRESENT_QUEUE");
-    const bool separate_present_queue = family_properties[queue_family_index].queueCount >= 2 &&
-                                        present_queue_env && present_queue_env[0] == '1';
+    // sanctuary: presents go to a second queue of the graphics family when the GPU exposes one
+    // (NVIDIA has 16, AMD several): see HasSeparatePresentQueue. A driver that blocks in
+    // vkQueuePresentKHR, or holds the queue until the display refreshes, then no longer stalls the
+    // game's submissions, which use the family's first queue and Scheduler::submit_mutex
+    // (GitHub #103). Every queue of a family has the same capabilities and this is the family the
+    // swapchain already presents on, so queue 1 also supports present and images need no queue
+    // family ownership transfer. SANCTUARY_SHARED_PRESENT_QUEUE=1 puts presents back on the
+    // graphics queue (one queue, one mutex), for A/B comparison.
+    const char* shared_present_env = std::getenv("SANCTUARY_SHARED_PRESENT_QUEUE");
+    const bool shared_present_queue = shared_present_env && shared_present_env[0] == '1';
+    constexpr u32 present_queue_index = 1;
+    const bool separate_present_queue =
+        !shared_present_queue &&
+        family_properties[queue_family_index].queueCount > present_queue_index;
     static constexpr std::array queue_priorities = {1.0f, 1.0f};
     const vk::DeviceQueueCreateInfo queue_info = {
         .queueFamilyIndex = queue_family_index,
@@ -790,6 +818,8 @@ bool Instance::CreateDevice() {
     }
     if (!attachment_feedback_loop) {
         device_chain.unlink<vk::PhysicalDeviceAttachmentFeedbackLoopLayoutFeaturesEXT>();
+    }
+    if (!attachment_feedback_loop || !attachment_feedback_loop_dynamic) {
         device_chain.unlink<vk::PhysicalDeviceAttachmentFeedbackLoopDynamicStateFeaturesEXT>();
     }
     if (!shader_atomic_float2) {
@@ -830,8 +860,16 @@ bool Instance::CreateDevice() {
 
     graphics_queue = device->getQueue(queue_family_index, 0);
     sparse_queue = device->getQueue(sparse_queue_family_index, 0);
-    present_queue = device->getQueue(queue_family_index, separate_present_queue ? 1 : 0);
-    std::printf("GPU: presents on %s queue\n", separate_present_queue ? "a queue of their own" : "the graphics");
+    present_queue =
+        device->getQueue(queue_family_index, separate_present_queue ? present_queue_index : 0);
+    if (separate_present_queue) {
+        std::printf("GPU: presents on a separate queue (family %u, index %u)\n", queue_family_index,
+                    present_queue_index);
+    } else {
+        std::printf("GPU: presents on the graphics queue (family %u): %s\n", queue_family_index,
+                    shared_present_queue ? "SANCTUARY_SHARED_PRESENT_QUEUE=1"
+                                         : "the family has a single queue");
+    }
 
     if (calibrated_timestamps) {
         const auto [time_domains_result, time_domains] =

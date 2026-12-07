@@ -1,6 +1,9 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <bit>
+#include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <filesystem>
 #include <string>
@@ -476,6 +479,103 @@ ImageId TextureCache::MsaaAverage(ImageId source_id, u64 epoch) {
     return entry.copy;
 }
 
+void TextureCache::DiagPrintStats(const Image& image, const char* tag, const u8* data) {
+    const vk::Format format = image.info.pixel_format;
+    u32 channels = 0;
+    bool half = false;
+    bool single = false;
+    switch (format) {
+    case vk::Format::eR16G16B16A16Sfloat:
+        channels = 4, half = true;
+        break;
+    case vk::Format::eR16G16Sfloat:
+        channels = 2, half = true;
+        break;
+    case vk::Format::eR16Sfloat:
+        channels = 1, half = true;
+        break;
+    case vk::Format::eR32G32B32A32Sfloat:
+        channels = 4, single = true;
+        break;
+    case vk::Format::eR32G32Sfloat:
+        channels = 2, single = true;
+        break;
+    case vk::Format::eR32Sfloat:
+        channels = 1, single = true;
+        break;
+    case vk::Format::eR8G8B8A8Unorm:
+    case vk::Format::eR8G8B8A8Srgb:
+    case vk::Format::eB8G8R8A8Unorm:
+    case vk::Format::eB8G8R8A8Srgb:
+        channels = 4;
+        break;
+    default:
+        std::printf("Diag stats: %s %#llx %ux%u %s: format not read\n", tag,
+                    static_cast<unsigned long long>(image.info.guest_address),
+                    image.info.size.width, image.info.size.height,
+                    vk::to_string(format).c_str());
+        return;
+    }
+    const auto half_to_float = [](u16 h) {
+        const u32 sign = u32(h >> 15) << 31;
+        const u32 exponent = (h >> 10) & 0x1f;
+        const u32 mantissa = h & 0x3ff;
+        u32 bits;
+        if (exponent == 0x1f) {
+            bits = sign | 0x7f800000u | (mantissa << 13);
+        } else if (exponent == 0) {
+            const float value = std::ldexp(float(mantissa), -24);
+            return sign ? -value : value;
+        } else {
+            bits = sign | ((exponent + 112) << 23) | (mantissa << 13);
+        }
+        return std::bit_cast<float>(bits);
+    };
+    const u32 width = image.info.size.width;
+    const u32 height = image.info.size.height;
+    const u32 pitch = image.info.pitch;
+    u64 nans = 0, infs = 0, negatives = 0, huge = 0;
+    float max_value = 0.0f;
+    std::array<double, 4> sums{};
+    for (u32 y = 0; y < height; ++y) {
+        for (u32 x = 0; x < width; ++x) {
+            const u64 texel = u64(y) * pitch + x;
+            for (u32 c = 0; c < channels; ++c) {
+                float v;
+                if (half) {
+                    u16 h;
+                    std::memcpy(&h, data + (texel * channels + c) * 2, 2);
+                    v = half_to_float(h);
+                } else if (single) {
+                    std::memcpy(&v, data + (texel * channels + c) * 4, 4);
+                } else {
+                    v = data[texel * 4 + c] / 255.0f;
+                }
+                if (std::isnan(v)) {
+                    ++nans;
+                    continue;
+                }
+                if (std::isinf(v)) {
+                    ++infs;
+                    continue;
+                }
+                negatives += v < 0.0f;
+                huge += std::abs(v) > 65000.0f;
+                max_value = std::max(max_value, v);
+                sums[c] += v;
+            }
+        }
+    }
+    const double count = double(width) * height;
+    std::printf("Diag stats: %s %#llx %ux%u %s: nan %llu inf %llu neg %llu huge %llu max %g mean "
+                "%.4f %.4f %.4f %.4f\n",
+                tag, static_cast<unsigned long long>(image.info.guest_address), width, height,
+                vk::to_string(format).c_str(), static_cast<unsigned long long>(nans),
+                static_cast<unsigned long long>(infs), static_cast<unsigned long long>(negatives),
+                static_cast<unsigned long long>(huge), max_value, sums[0] / count,
+                sums[1] / count, sums[2] / count, sums[3] / count);
+}
+
 void TextureCache::DiagDumpImage(ImageId image_id, const char* tag) {
     Image& image = slot_images[image_id];
     // SANCTUARY_DIAG_ADDR=<hex>: only the image at that guest address (draws: first draw only).
@@ -513,6 +613,18 @@ void TextureCache::DiagDumpImage(ImageId image_id, const char* tag) {
     runtime.DownloadImage(&image, download.buffer, std::span{&copy, 1});
     scheduler.Finish();
     download.Invalidate();
+    // sanctuary (GitHub #15): SANCTUARY_DIAG_STATS=1 prints a line per dumped target instead of
+    // writing it: the NaN, infinite and negative texels of float targets, and the channel means.
+    // A frame capture (F11) on a machine with the bug then shows in run.log which pass first
+    // writes bad values, without gigabytes of raw images to send.
+    static const bool stats_only = [] {
+        const char* v = std::getenv("SANCTUARY_DIAG_STATS");
+        return v && *v == '1';
+    }();
+    if (stats_only && !block) {
+        DiagPrintStats(image, tag, static_cast<const u8*>(download.mapped));
+        return;
+    }
     static int sequence = 0;
     const char* dir = std::getenv("SANCTUARY_DIAG_DIR");
     const char* dir_path = dir && *dir ? dir : "out/diag";
@@ -1293,6 +1405,23 @@ ImageId TextureCache::FindImage(ImageDesc& desc, bool exact_fmt) {
     if (!image_id) {
         image_id = slot_images.insert(instance, runtime, slot_image_views, info);
         RegisterImage(image_id);
+        // sanctuary (GitHub #15, AMD): SANCTUARY_CLEAR_NEW_TARGETS=1 clears a new colour target
+        // to zero instead of leaving (or uploading) its first contents: whether the AMD blocks
+        // come from memory a render target holds before the game first draws into it (NVIDIA
+        // drivers tend to hand out zeroed memory, AMD ones not).
+        static const bool clear_new_targets = [] {
+            const char* v = std::getenv("SANCTUARY_CLEAR_NEW_TARGETS");
+            return v && *v == '1';
+        }();
+        if (clear_new_targets && desc.type == BindingType::RenderTarget) {
+            Image& created_image = slot_images[image_id];
+            if (!created_image.info.props.is_depth && !created_image.info.props.is_block) {
+                runtime.ClearImage(&created_image,
+                                   SubresourceRange{.base = {0, 0},
+                                                    .extent = created_image.info.resources},
+                                   vk::ClearValue{vk::ClearColorValue{std::array<float, 4>{0.0f, 0.0f, 0.0f, 0.0f}}});
+            }
+        }
         if (diag) {
             ++images_created;
             const auto same = [&](const CreateStat& s) {
@@ -1590,9 +1719,36 @@ void TextureCache::RefreshImage(Image& image) {
 vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
                                      AmdGpu::BorderColorBuffer border_color_base,
                                      const bool is_depth, float extra_lod_bias) {
+    // sanctuary: SamplerMemo. Every binding of every draw comes here (a hash, a mutex, a map
+    // lookup and an LRU touch). A per-thread direct-mapped memo returns the handle of an S# seen
+    // in this GC period while no sampler was destroyed; the first use per period still takes
+    // the locked path below, which touches the LRU entry.
+    struct SamplerMemoEntry {
+        std::array<u64, 2> sharp{};
+        u32 bias = 0;
+        u32 depth = ~0u;
+        u64 tick = ~0ull;
+        u64 generation = ~0ull;
+        vk::Sampler handle{};
+    };
+    static_assert(sizeof(AmdGpu::Sampler) == 16);
+    thread_local std::array<SamplerMemoEntry, 256> sampler_memo{};
+    std::array<u64, 2> words;
+    std::memcpy(words.data(), &sampler, sizeof(words));
+    const u32 bias_bits = std::bit_cast<u32>(extra_lod_bias);
+    const bool memo_on = !SanctuaryToggle::Disabled(SanctuaryToggle::SamplerMemo);
+    const u64 generation = sampler_generation.load(std::memory_order_acquire);
+    u64 mix = (words[0] ^ (words[1] * 0x9E3779B97F4A7C15ull) ^ bias_bits ^ u64(is_depth)) *
+              0xFF51AFD7ED558CCDull;
+    auto& memo = sampler_memo[(mix >> 56) & 0xff];
+    if (memo_on && memo.tick == gc_tick && memo.generation == generation &&
+        memo.sharp == words && memo.bias == bias_bits && memo.depth == u32(is_depth)) {
+        return memo.handle;
+    }
+
     // Compare and plain uses of one S# need separate samplers; so do extra LOD biases.
     const u64 hash = HashCombine(HashCombine(XXH3_64bits(&sampler, sizeof(sampler)), is_depth),
-                                 u64(std::bit_cast<u32>(extra_lod_bias)));
+                                 u64(bias_bits));
 
     std::scoped_lock lock{samplers_mutex};
     const auto [it, new_sampler] = samplers.try_emplace(hash, instance, sampler, border_color_base,
@@ -1603,7 +1759,12 @@ vk::Sampler TextureCache::GetSampler(const AmdGpu::Sampler& sampler,
         sampler_lru_cache.Touch(it->second.lru_id, gc_tick);
     }
 
-    return it->second.Handle();
+    const vk::Sampler handle = it->second.Handle();
+    if (memo_on) {
+        memo = {words, bias_bits, u32(is_depth), gc_tick,
+                sampler_generation.load(std::memory_order_relaxed), handle};
+    }
+    return handle;
 }
 
 void TextureCache::RegisterImage(ImageId image_id) {
@@ -1921,6 +2082,7 @@ void TextureCache::GarbageCollectSamplers() {
         }
         --num_deletions;
         const size_t lru_id = samplers.at(hash).lru_id;
+        sampler_generation.fetch_add(1, std::memory_order_acq_rel);
         samplers.erase(hash);
         sampler_lru_cache.Free(lru_id);
         return false;

@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 
 #include <cstdio>
+#include <cstring>
 #include <unordered_map>
 #include <xxhash.h>
 #include "video_core/renderer_vulkan/ui_composition.h"
@@ -655,6 +656,10 @@ void Rasterizer::DrainDrawPipe(u32 reason, u32 line, const char* function) {
     draw_pipe->Drain(reason);
     if (const u64 waited = draw_pipe->drain_cycles - before) {
         drain_sites[function][line] += waited;
+        CpuProfile::Add(CpuProfile::DrainWait, waited);
+        if (std::strcmp(function, "OnSubmit") == 0) {
+            CpuProfile::Add(CpuProfile::DrainWaitSubmit, waited);
+        }
     }
 }
 
@@ -950,9 +955,11 @@ bool Rasterizer::RunInOrder(OrderedTask task, const void* data, u32 size, u64 to
 
 void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     auto& self = *static_cast<Rasterizer*>(context);
+    CpuProfile::Begin();
     if (*reinterpret_cast<const PacketKind*>(data) == PacketKind::Task) {
         const auto& task = *reinterpret_cast<const TaskPacket*>(data);
         task.task(self, data + sizeof(TaskPacket));
+        CpuProfile::Mark(CpuProfile::Tasks);
         return;
     }
     const auto& packet = *reinterpret_cast<const DrawPacket*>(data);
@@ -1053,11 +1060,13 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
     stage_regs = &regs;
     self.pipe_cb_extent = packet.cb_extent;
     self.pipe_db_extent = packet.db_extent;
+    CpuProfile::Mark(CpuProfile::Unpack);
     if (packet.kind == PacketKind::Special) {
         // A draw FilterDraw handles (fast clear elimination, resolve, depth copy, skip).
         FrameCapture::Poll();
         self.scheduler.PopPendingOperations();
         self.FilterDraw();
+        CpuProfile::Mark(CpuProfile::Special);
     } else if (cs) {
         stage_cs = cs;
         const auto* pipeline = static_cast<const ComputePipeline*>(packet.pipeline);
@@ -1067,19 +1076,24 @@ void Rasterizer::RunDrawPacket(void* context, const u8* data, u32 size) {
             self.DispatchRecord(pipeline);
         }
         stage_cs = nullptr;
+        CpuProfile::Mark(CpuProfile::Dispatch);
     } else if (indirect) {
         self.DrawIndirectRecord(static_cast<const GraphicsPipeline*>(packet.pipeline),
                                 packet.is_indexed, *indirect);
+        CpuProfile::Mark(CpuProfile::Indirect);
     } else {
         self.DrawRecord(static_cast<const GraphicsPipeline*>(packet.pipeline), packet.prepared,
                         packet.is_indexed, packet.index_offset);
+        CpuProfile::Mark(CpuProfile::Other);
     }
     self.MaybeSplitSubmission();
+    CpuProfile::Mark(CpuProfile::Split);
     Shader::Info::num_ud_snapshots = 0;
     self.num_ring_stages = 0;
     if (self.constant_ring) {
         self.constant_ring->Stamp(packet.ring_end);
     }
+    CpuProfile::Mark(CpuProfile::Unpack);
 }
 
 void Rasterizer::PrintPipeStats() {
@@ -1225,7 +1239,9 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
     const bool pipelined = UseDrawPipe();
     if (pipelined && !FilterDrawPasses() &&
         !SanctuaryToggle::Disabled(SanctuaryToggle::PipelinedMemoryWrites)) {
+        CpuProfile::Begin();
         PostDraw(nullptr, nullptr, false, 0);
+        CpuProfile::Mark(CpuProfile::PacketBuild);
         return;
     }
     if (!pipelined || !FilterDrawPasses()) {
@@ -1236,6 +1252,8 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
             return;
         }
     }
+    CpuProfile::Begin();
+    CpuProfile::Count(CpuProfile::Lookups);
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline({}, prepared);
     const PreparedDraw* used_prepared = pipeline_cache.UsedPrepared();
     if (prepared) {
@@ -1243,15 +1261,19 @@ void Rasterizer::Draw(bool is_indexed, u32 index_offset, const PreparedDraw* pre
                          prepared->state.load(std::memory_order_acquire) == PreparedDraw::Ready &&
                          prepared->reg_checksum == liverpool->gfx_reg_checksum);
     }
+    CpuProfile::Mark(CpuProfile::PipelineLookup);
     if (!pipeline) {
         return;
     }
     if (pipelined && FilterDrawPasses()) {
         PostDraw(pipeline, used_prepared, is_indexed, index_offset);
+        CpuProfile::Mark(CpuProfile::PacketBuild);
         return;
     }
     DrawRecord(pipeline, used_prepared, is_indexed, index_offset);
+    CpuProfile::Mark(CpuProfile::Other);
     MaybeSplitSubmission();
+    CpuProfile::Mark(CpuProfile::Split);
 }
 
 /// sanctuary: the GPU gets a guest submission's work only when it ends (one Vulkan submission
@@ -1328,6 +1350,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (DrawPipe::OnStageB()) {
         FrameCapture::Poll();
         scheduler.PopPendingOperations();
+        CpuProfile::Mark(CpuProfile::PendingOps);
     }
     // Here, not in Draw: pipelined draws pick their pipeline on the recording thread.
     if (SkippedDraw(pipeline, Regs().num_indices)) {
@@ -1384,7 +1407,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     motion_draw = pipeline->GetGraphicsKey().motion_vectors;
     motion_geometry = 0;
 
+    CpuProfile::Mark(CpuProfile::FrameHooks);
     PrepareRenderState(pipeline);
+    CpuProfile::Mark(CpuProfile::RenderState);
     // DW8XL: the post chain starts with a draw into a target smaller than the scene (the
     // 480x270 downsample of the scene color): the scene, transparents included, is complete.
     if (Dw8Layout() && upscaler->Enabled() && cb_descs[0].first && !db_desc.first) {
@@ -1406,6 +1431,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // commands are recorded after BeginRendering, as before).
     draw_inputs = {pipeline, draw_prepared, index_offset, is_indexed, true, false};
     dw8_object_valid = false;
+    CpuProfile::Mark(CpuProfile::FrameHooks);
     const bool bound = BindResources(pipeline);
     bind_prepared = nullptr; // indirect draws and dispatches bind without prepared sharps
     const bool inputs_resolved = draw_inputs.resolved;
@@ -1413,6 +1439,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (!bound) {
         return;
     }
+    CpuProfile::Count(CpuProfile::Draws);
     // knack_pc diagnostic: SANCTUARY_DIAG_IMAGES=1 with SANCTUARY_CAPTURE_PS: a recorded frame also writes
     // the textures of that pixel shader's first draws (out/diag, or SANCTUARY_DIAG_DIR). With
     // SANCTUARY_DIAG_ADDR only that image, first draw only (TextureCache::DiagDumpImage).
@@ -1442,6 +1469,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
         }
     }
     const auto state = BeginRendering(pipeline);
+    CpuProfile::Mark(CpuProfile::BeginRendering);
 
     if (!inputs_resolved) {
         ResolveVertexBuffers(pipeline, draw_prepared);
@@ -1453,10 +1481,12 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     if (is_indexed) {
         EmitIndexBuffer();
     }
+    CpuProfile::Mark(CpuProfile::DrawInputs);
 
     if (needs_barrier) {
         runtime.FlushBarriers();
     }
+    CpuProfile::Mark(CpuProfile::Barriers);
 
     // sanctuary: screen-space (clip disabled) draws into the upscaler's output-size images.
     push_data.xscale *= target_scale[0];
@@ -1545,7 +1575,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             }, Dw8Layout() && dw8_object_valid ? dw8_object_position : nullptr);
         }
     }
+    CpuProfile::Mark(CpuProfile::Motion);
     pipeline->BindResources(set_writes, push_data);
+    CpuProfile::Mark(CpuProfile::Descriptors);
     // sanctuary: a geometry shader that streams out writes it as transform feedback.
     std::optional<StreamOut::Binding> xfb;
     if (StreamOut::Streams(instance, regs, pipeline->GetStages()[u32(Shader::SwStage::Geometry)])) {
@@ -1563,13 +1595,16 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     // sanctuary: a stream-out pass without a pixel shader (DW8XL's fire simulation) only writes
     // its buffer: nothing of it is drawn.
     stream_out_discard = xfb && !pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
+    CpuProfile::Mark(CpuProfile::Other);
     UpdateDynamicState(pipeline, is_indexed);
+    CpuProfile::Mark(CpuProfile::DynamicState);
     stream_out_discard = false;
     MarkPass(pipeline, state);
     scheduler.BeginRendering(state);
     if (auto* profiler = GpuProfiler::Get()) {
         profiler->CountDraw();
     }
+    CpuProfile::Mark(CpuProfile::BeginRendering);
 
     const auto& vs_info = pipeline->GetStage(Shader::SwStage::Vertex);
     const auto& fetch_shader = pipeline->GetFetchShader();
@@ -1608,6 +1643,7 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
             draw();
         }
     });
+    CpuProfile::Mark(CpuProfile::Record);
     if (FrameCapture::Active()) {
         const auto* ps = pipeline->GetStages()[u32(Shader::SwStage::Fragment)];
         FrameCapture::Text(fmt::format("  draw state: prim {} gs {} vtx_point_size {} indexed {} | vs {:08x} ps {:08x} indices {} x{}",
@@ -1758,7 +1794,9 @@ void Rasterizer::DrawRecord(const GraphicsPipeline* pipeline, const PreparedDraw
     DebugState.IncDrawCall();
 
     ResetBindings(false);
+    CpuProfile::Mark(CpuProfile::Other);
     scheduler.KickRecording();
+    CpuProfile::Mark(CpuProfile::Record);
 }
 
 void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u32 stride,
@@ -1781,16 +1819,21 @@ void Rasterizer::DrawIndirect(bool is_indexed, VAddr arg_address, u32 offset, u3
         .vertex_sgpr_offset = vertex_sgpr_offset,
         .instance_sgpr_offset = instance_sgpr_offset,
     };
+    CpuProfile::Begin();
+    CpuProfile::Count(CpuProfile::Lookups);
     const GraphicsPipeline* pipeline = pipeline_cache.GetGraphicsPipeline(params);
+    CpuProfile::Mark(CpuProfile::PipelineLookup);
     if (!pipeline) {
         return;
     }
     const IndirectDraw indirect = {arg_address + offset, count_address, stride, max_count};
     if (pipelined) {
         PostDraw(pipeline, nullptr, is_indexed, 0, nullptr, &indirect);
+        CpuProfile::Mark(CpuProfile::PacketBuild);
         return;
     }
     DrawIndirectRecord(pipeline, is_indexed, indirect);
+    CpuProfile::Mark(CpuProfile::Indirect);
 }
 
 void Rasterizer::DrawIndirectRecord(const GraphicsPipeline* pipeline, bool is_indexed,
@@ -1912,15 +1955,20 @@ void Rasterizer::DispatchDirect() {
     if (!pipelined) {
         DrainDrawPipe();
     }
+    CpuProfile::Begin();
+    CpuProfile::Count(CpuProfile::Lookups);
     const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    CpuProfile::Mark(CpuProfile::PipelineLookup);
     if (!pipeline) {
         return;
     }
     if (pipelined) {
         PostDraw(pipeline, nullptr, false, 0, &CsRegs());
+        CpuProfile::Mark(CpuProfile::PacketBuild);
         return;
     }
     DispatchRecord(pipeline);
+    CpuProfile::Mark(CpuProfile::Dispatch);
 }
 
 void Rasterizer::DispatchRecord(const ComputePipeline* pipeline) {
@@ -2052,16 +2100,21 @@ void Rasterizer::DispatchIndirect(VAddr address, u32 offset, u32 size) {
     if (!pipelined) {
         DrainDrawPipe();
     }
+    CpuProfile::Begin();
+    CpuProfile::Count(CpuProfile::Lookups);
     const ComputePipeline* pipeline = pipeline_cache.GetComputePipeline();
+    CpuProfile::Mark(CpuProfile::PipelineLookup);
     if (!pipeline) {
         return;
     }
     if (pipelined) {
         const IndirectDraw indirect = {address + offset, 0, size, 1};
         PostDraw(pipeline, nullptr, false, 0, &CsRegs(), &indirect);
+        CpuProfile::Mark(CpuProfile::PacketBuild);
         return;
     }
     DispatchIndirectRecord(pipeline, address + offset, size);
+    CpuProfile::Mark(CpuProfile::Dispatch);
 }
 
 void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr address,
@@ -2105,6 +2158,7 @@ void Rasterizer::DispatchIndirectRecord(const ComputePipeline* pipeline, VAddr a
 
 u64 Rasterizer::Flush() {
     DrainDrawPipe();
+    const CpuProfile::Scope submit{CpuProfile::Submit};
     const u64 current_tick = scheduler.CurrentTick();
     SubmitInfo info{};
     scheduler.Flush(info);
@@ -2118,13 +2172,32 @@ void Rasterizer::Finish() {
 
 void Rasterizer::OnSubmit() {
     DrainDrawPipe();
+    const CpuProfile::Scope work{CpuProfile::SubmitWork};
+    // SANCTUARY_FRAME_STATS: the parts of a slow submission end (see Scheduler's "Slow submit").
+    using Clock = std::chrono::steady_clock;
+    const auto t0 = SanctuaryStats::enabled ? Clock::now() : Clock::time_point{};
     if (fault_process_pending) {
         fault_process_pending = false;
         buffer_cache.ProcessFaultBuffer();
     }
+    const auto t1 = SanctuaryStats::enabled ? Clock::now() : t0;
     texture_cache.ProcessDownloadImages();
+    const auto t2 = SanctuaryStats::enabled ? Clock::now() : t0;
     texture_cache.RunGarbageCollector();
+    const auto t3 = SanctuaryStats::enabled ? Clock::now() : t0;
     runtime.TickFrame();
+    if (SanctuaryStats::enabled) {
+        const auto t4 = Clock::now();
+        const auto ms = [](Clock::time_point a, Clock::time_point b) {
+            return std::chrono::duration<double, std::milli>(b - a).count();
+        };
+        if (ms(t0, t4) >= 4.0) {
+            std::printf("Slow submission end work: %.1f ms on %s: fault buffer %.1f, downloads "
+                        "%.1f, GC %.1f, staging trim %.1f\n",
+                        ms(t0, t4), DrawPipe::OnStageB() ? "stage B" : "stage A", ms(t0, t1),
+                        ms(t1, t2), ms(t2, t3), ms(t3, t4));
+        }
+    }
 }
 
 const PreparedStage* Rasterizer::FindPreparedStage(const Shader::Info& stage) const {
@@ -2222,6 +2295,8 @@ bool Rasterizer::TexturesBindableOnHelper(const Shader::Info& stage,
 
 void Rasterizer::RunTextureTask(void* context) {
     auto& self = *static_cast<Rasterizer*>(context);
+    CpuProfile::SetRole(CpuProfile::Helper);
+    const CpuProfile::Scope busy{CpuProfile::Textures};
     auto& task = self.texture_task;
     for (u32 i = 0; i < task.count; ++i) {
         auto& stage = task.stages[i];
@@ -2291,6 +2366,7 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
     // Bind resource buffers and textures.
     Shader::Backend::Bindings binding{};
     push_data = MakeUserData(Regs());
+    CpuProfile::Mark(CpuProfile::Other);
     if (!HelperEligible(pipeline)) {
         ++helper_serial;
         for (const auto* stage : pipeline->GetStages()) {
@@ -2302,7 +2378,9 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             stage->PushUd(binding, push_data);
             const PreparedStage* prepared = FindPreparedStage(*stage);
             BindBuffers(*stage, prepared, binding, push_data, set_write_index);
+            CpuProfile::Mark(CpuProfile::Buffers);
             BindTextures(*stage, prepared, binding, set_write_index, needs_barrier);
+            CpuProfile::Mark(CpuProfile::Textures);
             uses_dma |= stage->uses_dma;
         }
     } else {
@@ -2343,10 +2421,12 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             uses_dma |= stage->uses_dma;
         }
         bind_helper.Fork(&RunTextureTask, this);
+        CpuProfile::Mark(CpuProfile::Other);
         for (u32 i = 0; i < task.count; ++i) {
             auto& stage = buffer_stages[i];
             BindBuffers(*stage.info, stage.prepared, stage.binding, push_data, stage.write_index);
         }
+        CpuProfile::Mark(CpuProfile::Buffers);
         if (draw_inputs.pending && !SanctuaryToggle::Disabled(SanctuaryToggle::EarlyDrawInputs)) {
             ResolveVertexBuffers(draw_inputs.pipeline, draw_inputs.prepared);
             if (draw_inputs.is_indexed) {
@@ -2354,7 +2434,9 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             }
             draw_inputs.resolved = true;
         }
+        CpuProfile::Mark(CpuProfile::DrawInputs);
         bind_helper.Join();
+        CpuProfile::Mark(CpuProfile::HelperWait);
         needs_barrier |= task.barrier;
         ++(task.completed == task.count ? helper_full
                                         : task.completed ? helper_partial : helper_serial);
@@ -2364,11 +2446,13 @@ bool Rasterizer::BindResources(const Pipeline* pipeline) {
             u32 write_index = stage.write_index;
             BindTextures(*stage.info, stage.prepared, stage.binding, write_index, needs_barrier);
         }
+        CpuProfile::Mark(CpuProfile::Textures);
     }
 
     if (uses_dma) {
         buffer_cache.SynchronizeDmaBuffers();
         fault_process_pending = true;
+        CpuProfile::Mark(CpuProfile::Buffers);
     }
 
     return true;
@@ -3345,7 +3429,7 @@ void Rasterizer::BindTextures(const Shader::Info& stage, const PreparedStage* pr
             image.usage.storage |= is_storage;
             image.usage.texture |= !is_storage;
             if (FrameCapture::Active()) {
-                FrameCapture::Sampled(image.info, is_storage);
+                FrameCapture::Sampled(image.info, is_storage, image_view.info.format);
             }
 
             vk::ImageView view = *image_view.image_view;
@@ -3469,7 +3553,10 @@ Rasterizer::BeginSignature Rasterizer::MakeBeginSignature(const GraphicsPipeline
 bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedStage* prepared,
                                      u32 first_image_idx, bool& barrier, TextureSet*& slot) {
     const u32 count = static_cast<u32>(stage.images.size());
-    if (!prepared || count == 0 || count > TextureSet::MaxImages ||
+    // UnpreparedTextureSets: without a draw-preparation worker (DW8XL's profile turns them off)
+    // the T#s are read here and keyed by a strong hash of their 8 dwords.
+    if ((!prepared && SanctuaryToggle::Disabled(SanctuaryToggle::UnpreparedTextureSets)) ||
+        count == 0 || count > TextureSet::MaxImages ||
         SanctuaryToggle::Disabled(SanctuaryToggle::TextureSetMemo) || FrameCapture::Active()) {
         return false;
     }
@@ -3478,8 +3565,19 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
             return false;
         }
     }
-    u64 key = XXH3_64bits_withSeed(prepared->image_hashes, count * sizeof(u64),
-                                   reinterpret_cast<u64>(&stage));
+    std::array<u64, TextureSet::MaxImages> sharp_hashes;
+    const u64* image_hashes = prepared ? prepared->image_hashes : sharp_hashes.data();
+    if (!prepared) {
+        for (u32 i = 0; i < count; ++i) {
+            const auto& res = stage.images[i];
+            const AmdGpu::Image sharp = res.GetSharp(stage);
+            const u64 flags = u64(res.is_depth) | u64(res.is_array) << 1 |
+                              u64(res.needs_native) << 2;
+            sharp_hashes[i] = XXH3_64bits_withSeed(&sharp, sizeof(sharp), flags);
+        }
+    }
+    u64 key = XXH3_64bits_withSeed(image_hashes, count * sizeof(u64),
+                                   reinterpret_cast<u64>(&stage) ^ (prepared ? 0 : 2));
     key |= 1; // 0 marks an empty slot
     auto& set = texture_sets[key % texture_sets.size()];
     slot = &set;
@@ -3487,8 +3585,7 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
     const bool match = set.key == key && set.stage == &stage && set.count == count &&
                        set.generation == generation &&
                        set.scene_generation == scene_targets->Generation() &&
-                       std::equal(set.hashes.begin(), set.hashes.begin() + count,
-                                  prepared->image_hashes);
+                       std::equal(set.hashes.begin(), set.hashes.begin() + count, image_hashes);
     if (!match) {
         ++texture_set_why[set.key != key ? 0 : set.generation != generation ? 1 : 3];
         ++texture_set_misses;
@@ -3496,14 +3593,20 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
         set.stage = &stage;
         set.count = 0;
         set.generation = ~0ull;
-        std::copy_n(prepared->image_hashes, count, set.hashes.begin());
+        std::copy_n(image_hashes, count, set.hashes.begin());
         return false;
     }
     // Every image still has the backing its view belongs to and needs no refresh.
+    const bool touch_on = !SanctuaryToggle::Disabled(SanctuaryToggle::TextureSetTouch);
     for (u32 i = 0; i < count; ++i) {
         const auto& entry = set.entries[i];
         if (!entry.id) {
             continue;
+        }
+        // TextureSetTouch: the first use of an image in a GC period (every submission) touches
+        // it here, as BindTextures' UpdateImage would, instead of missing the whole set.
+        if (touch_on && texture_cache.IsCleanUntouched(entry.id)) {
+            texture_cache.UpdateImage(entry.id);
         }
         const auto& image = texture_cache.GetImage(entry.id);
         // Proxy entries need a current proxy; native entries of a proxied image go through
@@ -3515,7 +3618,11 @@ bool Rasterizer::BindTexturesFromSet(const Shader::Info& stage, const PreparedSt
                                !scene_targets->ProxyCurrent(image, entry.range.base.level,
                                                             entry.range.extent.levels)
                          : image.scene_proxy && proxies_on) ||
-            (upscaler->Enabled() && upscaler->RedirectsSampled(entry.id))) {
+            (upscaler->Enabled() && upscaler->RedirectsSampled(entry.id)) ||
+            // BindTextures reads such an image from its sample-mean copy (never memoized);
+            // MsaaResolve can be switched on after the set was remembered.
+            AmdGpu::ReadsSampleMean(image.info.props.is_depth, image.backing->num_samples,
+                                    image.info.num_samples)) {
             ++texture_set_why[2];
             ++texture_set_misses;
             set.generation = ~0ull;
@@ -4198,7 +4305,7 @@ void Rasterizer::UpdateDynamicState(const GraphicsPipeline* pipeline, const bool
     auto& dynamic_state = scheduler.GetDynamicState();
     dynamic_state.CommitWith(instance.IsDepthBoundsSupported(),
                              instance.IsDynamicColorWriteMaskSupported(),
-                             instance.IsAttachmentFeedbackLoopLayoutSupported(),
+                             instance.IsAttachmentFeedbackLoopDynamicStateSupported(),
                              [&](auto&& command) { scheduler.Record(std::move(command)); });
 }
 

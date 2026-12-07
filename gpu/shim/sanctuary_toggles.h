@@ -75,6 +75,15 @@ enum : std::uint64_t {
     /// A reduced draw that samples its own scene color target (feedback loop) uses the proxy as
     /// both attachment and texture, instead of a resolve and a refill of the proxy per draw.
     SceneFeedbackProxy = 1ull << 59,
+    /// TextureSetMemo also for draws without prepared sharps (DW8XL's profile turns the
+    /// draw-preparation workers off): the T#s are read and hashed on the recording thread.
+    UnpreparedTextureSets = 1ull << 60,
+    /// TextureCache::GetSampler: per-thread memo of S# -> VkSampler, valid within one GC period
+    /// while no sampler is destroyed (no hash, mutex, map lookup or LRU touch per binding).
+    SamplerMemo = 1ull << 61,
+    /// A remembered texture set whose image only lacks this GC period's LRU touch (each
+    /// submission starts one) touches it and hits, instead of rebinding the whole set.
+    TextureSetTouch = 1ull << 62,
     // Bits 20-29 are used as raw debug toggles by the camera/object motion and the upscaler.
 };
 inline bool Disabled(std::uint64_t bit) {

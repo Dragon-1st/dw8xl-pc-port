@@ -25,6 +25,7 @@
 #include "common/assert.h"
 #include "common/thread.h"
 #include "common/types.h"
+#include "video_core/renderer_vulkan/vk_cpu_profile.h"
 
 namespace Vulkan {
 
@@ -159,6 +160,7 @@ private:
     void Run(std::stop_token stop) {
         Common::SetCurrentThreadName("sanctuary:DrawRec");
         on_stage_b = true;
+        CpuProfile::SetRole(CpuProfile::StageB);
         stage_b_tid.store(static_cast<u32>(gettid()), std::memory_order_release);
         u64 at = 0;
         while (true) {

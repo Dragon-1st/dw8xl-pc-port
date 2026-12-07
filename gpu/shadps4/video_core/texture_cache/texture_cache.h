@@ -181,6 +181,21 @@ public:
                image.lru_touched_tick == gc_tick;
     }
 
+    /// sanctuary: IsUpToDate but for the LRU touch of this GC period (UpdateImage then only
+    /// touches the image: nothing to track, refresh or synchronize).
+    [[nodiscard]] bool IsCleanUntouched(ImageId image_id) const {
+        const Image& image = slot_images[image_id];
+        const u32 flags = std::atomic_ref<u32>(const_cast<u32&>(reinterpret_cast<const u32&>(image.flags)))
+                              .load(std::memory_order_acquire);
+        constexpr u32 Dirty = static_cast<u32>(ImageFlagBits::Dirty);
+        constexpr u32 Registered = static_cast<u32>(ImageFlagBits::Registered);
+        constexpr u32 Aliased = static_cast<u32>(ImageFlagBits::Aliased);
+        return (flags & (Dirty | Registered | Aliased)) == Registered &&
+               !has_backing_writes.load(std::memory_order_acquire) &&
+               image.track_addr == image.guest_begin && image.track_addr_end == image.guest_end &&
+               image.lru_touched_tick != gc_tick;
+    }
+
     /// Updates image contents if it was modified by CPU.
     void UpdateImage(ImageId image_id) {
         // sanctuary: a clean image already tracked and touched in this GC period needs nothing.
@@ -249,6 +264,8 @@ public:
     /// (<seq>_<tag>_<address>_<w>x<h>_p<pitch>_b<bytes per pixel>_f<vk format>.raw). Waits for
     /// the GPU.
     void DiagDumpImage(ImageId image_id, const char* tag);
+    /// sanctuary: SANCTUARY_DIAG_STATS: one line of texel statistics instead of a dump.
+    void DiagPrintStats(const Image& image, const char* tag, const u8* data);
 
     /// knack_pc: a copy of `target` to sample while it is a bound render target. On the PS4 the
     /// texture units do not see the color block's writes until they are flushed, so a shader
@@ -494,6 +511,8 @@ private:
     u64 pressure_gc_samplers = 0;
     u64 critical_gc_samplers = 0;
     u64 gc_tick = 0;
+    /// sanctuary: bumped whenever a sampler is destroyed (SamplerMemo entries then miss).
+    std::atomic<u64> sampler_generation{0};
     Common::LeastRecentlyUsedCache<ImageId, u64> lru_cache;
     Common::LeastRecentlyUsedCache<u64, u64> sampler_lru_cache;
     const bool readback_linear_images;

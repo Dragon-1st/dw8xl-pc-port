@@ -12,6 +12,7 @@
 #include <vector>
 
 #include "common/types.h"
+#include "video_core/renderer_vulkan/vk_common.h"
 
 namespace VideoCore {
 struct ImageInfo;
@@ -54,7 +55,8 @@ public:
                           const VideoCore::ImageInfo* depth, std::string census);
     static void Draw(u64 vs_hash, u64 ps_hash, u32 num_indices, u32 num_instances);
     static void Dispatch(u64 cs_hash, u32 x, u32 y, u32 z);
-    static void Sampled(const VideoCore::ImageInfo& info, bool storage);
+    static void Sampled(const VideoCore::ImageInfo& info, bool storage,
+                        vk::Format view_format = vk::Format::eUndefined);
     /// GPU thread: a line kept with the next draw's dumped constants.
     static void Text(std::string text);
     /// Contents of a bound buffer (first 1 KiB), kept for small passes and a pass's first draw.

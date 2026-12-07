@@ -106,6 +106,7 @@ DLSS 需要 NVIDIA 的运行库 DLL，本仓库不包含；打包时如果有该
 | `glyph_style` | auto | 游戏里的按键图标：`auto` 在连接 Xbox 类手柄时显示 Xbox 图标，`xbox` 总是显示，`playstation` 不替换（启动器「手柄」页）。图标跟随手柄的按键映射。仅港版（CUSA00159）。 |
 | `depth_of_field`、`dof_strength` | 1、100 | 游戏的景深（远景、近景模糊）：`depth_of_field=0` 关闭，`dof_strength` 0–100 减弱（100 = 原版效果）。启动器「显示与画质」页。下次开始游戏时生效。 |
 | `SANCTUARY_DUMP_TEXTURES=1` | 关闭 | 把游戏上传的每张贴图按内容哈希命名、以 DDS 导出到 `UserData\user\texture_dump`。同名、同尺寸同格式的 DDS 放进 `UserData\user\textures` 即可替换这张贴图。只能通过环境变量开启。 |
+| `SANCTUARY_SHARED_PRESENT_QUEUE=1` | 关闭 | 显示（present）默认用图形队列族的第二个队列（GPU 有的话，例如 NVIDIA），这样一次慢的 `vkQueuePresentKHR` 不会卡住游戏的提交。这个变量把显示放回游戏用的那条队列（旧行为），用于对比。只能通过环境变量开启。 |
 
 ## 从源码编译
 

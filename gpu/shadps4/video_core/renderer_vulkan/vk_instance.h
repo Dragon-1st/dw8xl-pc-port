@@ -104,7 +104,8 @@ public:
 
     /// sanctuary: presents go to a queue of their own (the graphics family's second queue), so a
     /// driver that blocks in vkQueuePresentKHR or holds its queue until the display refreshes
-    /// (V-Sync) does not hold the game's GPU work (GitHub #103).
+    /// (V-Sync) does not hold the game's GPU work (GitHub #103). On by default when the family has
+    /// a second queue; SANCTUARY_SHARED_PRESENT_QUEUE=1 restores the single queue.
     bool HasSeparatePresentQueue() const {
         return present_queue != graphics_queue;
     }
@@ -161,6 +162,12 @@ public:
     /// Returns true if VK_EXT_attachment_feedback_loop_layout is supported
     bool IsAttachmentFeedbackLoopLayoutSupported() const {
         return attachment_feedback_loop;
+    }
+
+    /// Returns true if VK_EXT_attachment_feedback_loop_dynamic_state is enabled as well
+    /// (sanctuary: SANCTUARY_FEEDBACK_LAYOUT_ONLY=1 may enable the layout without it).
+    bool IsAttachmentFeedbackLoopDynamicStateSupported() const {
+        return attachment_feedback_loop && attachment_feedback_loop_dynamic;
     }
 
     /// Returns true when VK_EXT_custom_border_color is supported
@@ -616,6 +623,7 @@ private:
     vk::PipelineBinaryKeyKHR pipeline_binary_global_key{};
     bool maintenance_8{};
     bool attachment_feedback_loop{};
+    bool attachment_feedback_loop_dynamic{};
     bool image_2d_view_of_3d{};
     bool image_view_min_lod{};
     bool shader_clock{};

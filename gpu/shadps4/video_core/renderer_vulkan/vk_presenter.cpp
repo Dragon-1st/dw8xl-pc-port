@@ -84,9 +84,11 @@ struct PresentStats {
 };
 PresentStats g_present_stats;
 
-/// sanctuary: vkQueuePresentKHR needs its queue to itself: the submission lock when presents share
-/// the graphics queue, a lock of their own otherwise (then a present that waits for the display
-/// does not hold up the game's submissions; GitHub #103).
+/// sanctuary: vkQueuePresentKHR needs its queue to itself. Presents have a queue of their own by
+/// default (vk_instance.cpp), guarded by this mutex, so a present that waits for the display (a
+/// 30-60 ms vkQueuePresentKHR shows up as "Slow submit: ... submit lock" in the game's log) does
+/// not hold up the game's submissions. Without a second queue, presents share the graphics queue
+/// and its submission lock (GitHub #103).
 std::mutex& PresentQueueMutex(const Instance& instance) {
     static std::mutex present_mutex;
     return instance.HasSeparatePresentQueue() ? present_mutex : Scheduler::submit_mutex;

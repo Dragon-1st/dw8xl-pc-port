@@ -14,6 +14,7 @@
 #include <functional>
 
 #include "sanctuary_copy.h"
+#include "video_core/renderer_vulkan/vk_cpu_profile.h"
 #include "video_core/renderer_vulkan/vk_gpu_profiler.h"
 #include "sanctuary_toggles.h"
 #include "video_core/renderer_vulkan/vk_wait_diagnostics.h"
@@ -365,6 +366,7 @@ void Scheduler::SyncRecording() {
 
 void Scheduler::RecorderThread(std::stop_token stoken) {
     Common::SetCurrentThreadName("sanctuary:VkRecorder");
+    CpuProfile::SetRole(CpuProfile::Recorder);
     while (true) {
         // Spin briefly before sleeping: the next chunk usually follows within microseconds,
         // and a sleeping recorder costs the GPU thread a wake-up syscall per kick.
@@ -402,7 +404,10 @@ void Scheduler::RecorderThread(std::stop_token stoken) {
             recorder_busy = true;
         }
         // current_cmdbuf only changes after SyncRecording(), which waits for this thread.
-        chunk->Execute(current_cmdbuf);
+        {
+            const CpuProfile::Scope busy{CpuProfile::Record};
+            chunk->Execute(current_cmdbuf);
+        }
         {
             std::scoped_lock lk{recorder_mutex};
             free_chunks.push_back(std::move(chunk));
@@ -508,7 +513,20 @@ void Scheduler::AllocateWorkerCommandBuffers() {
 }
 
 void Scheduler::SubmitExecution(SubmitInfo& info) {
+    // sanctuary (SANCTUARY_FRAME_STATS): a submission taking 8 ms or more prints where the time
+    // went (one in-battle frame spent 47 ms in a split submission on the recording thread).
+    using SlowClock = std::chrono::steady_clock;
+    std::array<SlowClock::time_point, 10> steps{};
+    u32 num_steps = 0;
+    const auto step = [&] {
+        if (SanctuaryStats::enabled) {
+            steps[num_steps++] = SlowClock::now();
+        }
+    };
+    step();
     std::scoped_lock lk{submit_mutex};
+    step(); // 1: submit mutex (shared by the game's schedulers; the presenter's queue use too,
+            //    unless presents have a queue of their own)
     const u64 signal_value = work_semaphore.NextTick();
 
 #if TRACY_GPU_ENABLED
@@ -522,6 +540,7 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     if (on_submit) {
         on_submit(info);
     }
+    step(); // 2: on_submit (Rasterizer::OnSubmit)
 
     EndRendering();
     if (auto* profiler = GpuProfiler::Get(); profiler && profiler->Records(this)) {
@@ -529,12 +548,15 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
         profiler->Mark(0x5B317ull, [] { return std::string{"(between submissions: GPU idle)"}; });
     }
     SyncRecording();
+    step(); // 3: recorder drain
     // Guest memory copies into staging read by this submission (copy threads).
     WaitHostCopies();
+    step(); // 4: host copies
     if (before_end) {
         before_end(vk::CommandBuffer{current_cmdbuf});
     }
     Check(current_cmdbuf.end());
+    step(); // 5: before_end + vkEndCommandBuffer
 
     const vk::Semaphore timeline = work_semaphore.Handle();
     info.AddSignal(timeline, signal_value);
@@ -565,15 +587,32 @@ void Scheduler::SubmitExecution(SubmitInfo& info) {
     ImGui::Core::TextureManager::Submit();
     auto submit_result = instance.GetGraphicsQueue().submit(submit_info, info.fence);
     ASSERT_MSG(submit_result != vk::Result::eErrorDeviceLost, "Device lost during submit");
+    step(); // 6: vkQueueSubmit
 
     work_semaphore.Refresh();
     AllocateWorkerCommandBuffers();
     if (after_begin) {
         after_begin(vk::CommandBuffer{current_cmdbuf});
     }
+    step(); // 7: semaphore refresh, command buffer begin, after_begin
 
     // Apply pending operations
     PopPendingOperations();
+    step(); // 8: pending operations
+    if (SanctuaryStats::enabled && num_steps == 9) {
+        const auto ms = [&](u32 i) {
+            return std::chrono::duration<double, std::milli>(steps[i] - steps[i - 1]).count();
+        };
+        const double total =
+            std::chrono::duration<double, std::milli>(steps[8] - steps[0]).count();
+        if (total >= 8.0) {
+            std::printf("Slow submit: %.1f ms (tick %llu): submit lock %.1f, on_submit %.1f, "
+                        "recorder drain %.1f, host copies %.1f, end %.1f, vkQueueSubmit %.1f, "
+                        "begin %.1f, pending ops %.1f\n",
+                        total, static_cast<unsigned long long>(signal_value), ms(1), ms(2), ms(3),
+                        ms(4), ms(5), ms(6), ms(7), ms(8));
+        }
+    }
 }
 
 void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
@@ -605,7 +644,7 @@ void Scheduler::PriorityPendingOpsThread(std::stop_token stoken) {
 void DynamicState::Commit(const Instance& instance, const vk::CommandBuffer& cmdbuf) {
     // A null command buffer only updates the dirty flags, exactly as recording would.
     CommitWith(instance.IsDepthBoundsSupported(), instance.IsDynamicColorWriteMaskSupported(),
-               instance.IsAttachmentFeedbackLoopLayoutSupported(), [&](auto&& command) {
+               instance.IsAttachmentFeedbackLoopDynamicStateSupported(), [&](auto&& command) {
                    if (cmdbuf) {
                        command(cmdbuf);
                    }

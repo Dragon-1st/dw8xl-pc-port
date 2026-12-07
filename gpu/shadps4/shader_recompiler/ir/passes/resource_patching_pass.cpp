@@ -1,6 +1,7 @@
 // SPDX-FileCopyrightText: Copyright 2024-2026 shadPS4 Emulator Project
 // SPDX-License-Identifier: GPL-2.0-or-later
 
+#include <atomic>
 #include <limits>
 #include "shader_recompiler/info.h"
 #include "shader_recompiler/ir/basic_block.h"
@@ -13,6 +14,7 @@
 #include "shader_recompiler/ir/program.h"
 #include "shader_recompiler/ir/reinterpret.h"
 #include "shader_recompiler/profile.h"
+#include "shader_recompiler/specialization.h"
 #include "video_core/amdgpu/resource.h"
 
 namespace Shader::Optimization {
@@ -663,6 +665,30 @@ static bool SupportsForceDegamma(AmdGpu::DataFormat fmt) {
     }
 }
 
+/// sanctuary: does this sample get the S# ForceDegamma decode (see Shader::ForceDegammaMode)?
+/// A T# that is already Srgb is decoded by the view format, so it never takes a second decode.
+static bool SampleGetsForceDegamma(const AmdGpu::Sampler& sampler, const AmdGpu::Image& image) {
+    if (!SupportsForceDegamma(image.GetDataFmt()) ||
+        image.GetNumberFmt() != AmdGpu::NumberFormat::Unorm) {
+        return false;
+    }
+    const u8 mode = Shader::ForceDegammaMode();
+    return mode == 1 || (mode == 2 && sampler.force_degamma);
+}
+
+/// sanctuary: the first ForceDegamma applications, so a texture dump can be matched to the shader
+/// that decodes it (a run.log line per shader, capped).
+static void LogForceDegamma(const Shader::Info& info, const AmdGpu::Image& image) {
+    static std::atomic<u32> logged{0};
+    if (logged.fetch_add(1, std::memory_order_relaxed) >= 64) {
+        return;
+    }
+    LOG_INFO(Render_Recompiler,
+             "ForceDegamma: ps {:016x} image {:#x} {}x{} data_format {} number_format Unorm",
+             info.pgm_hash, image.base_address << 8, image.width, image.height,
+             static_cast<u32>(image.GetDataFmt()));
+}
+
 void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image_res,
                           const AmdGpu::Image& image) {
     const auto handle = inst.Arg(0);
@@ -853,8 +879,9 @@ void PatchImageSampleArgs(IR::Inst& inst, Info& info, const ImageResource& image
     // sanctuary: FORCE_DEGAMMA only affects formats that have an sRGB variant (8-bit unorm
     // channels and BC1/2/3/7); the hardware ignores it for float/HDR formats. Degamma on an
     // R16G16B16A16 float target darkened and over-saturated DW8XL's tonemap input.
-    if (sampler.force_degamma && image.GetNumberFmt() == AmdGpu::NumberFormat::Unorm &&
-        SupportsForceDegamma(image.GetDataFmt())) {
+    // SANCTUARY_FORCE_DEGAMMA=0/1 adds or drops this decode for A/B runs (see ForceDegammaMode).
+    if (SampleGetsForceDegamma(sampler, image)) {
+        LogForceDegamma(info, image);
         converted = ApplyForceDegamma(ir, texel);
     }
     inst.ReplaceUsesWith(converted);
